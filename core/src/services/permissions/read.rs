@@ -1,3 +1,4 @@
+use crate::utils::sql;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use sea_query::{Alias, Condition, Expr, JoinType, PostgresQueryBuilder, SelectStatement};
@@ -1556,7 +1557,7 @@ mod tests {
         // `alcedocore_apps_versions` is empty, so collection metadata is not
         // populated. Source a collection id directly and inject the meta the
         // resolver reads. Skip when the DB has no seeded app collection.
-        let schemas: Vec<String> = sqlx::query_scalar(
+        let schemas: Vec<String> = sql::query_scalar(
             "SELECT table_schema FROM information_schema.tables \
              WHERE table_name = 'alcedocore_collections' AND table_schema LIKE '%010%' \
              ORDER BY table_schema",
@@ -1571,7 +1572,7 @@ mod tests {
                 "SELECT id, app_name, app_version, \"table\" FROM \"{schema_name}\".alcedocore_collections \
                  WHERE \"table\" NOT LIKE 'alcedocore%' ORDER BY id LIMIT 1"
             );
-            if let Some(row) = sqlx::query(&sql)
+            if let Some(row) = sql::query(&sql)
                 .fetch_optional(&*state.database_pool)
                 .await
                 .unwrap()
@@ -1640,7 +1641,7 @@ mod tests {
 
         // If a global admin exists, the admin bypass must return Unrestricted.
         let admin_id =
-            sqlx::query("SELECT id FROM alcedocore.alcedocore_users WHERE is_admin = true LIMIT 1")
+            sql::query("SELECT id FROM alcedocore.alcedocore_users WHERE is_admin = true LIMIT 1")
                 .fetch_optional(&*state.database_pool)
                 .await
                 .unwrap()
@@ -1664,7 +1665,7 @@ mod tests {
     async fn fetch_user_values_db_backed_flat_email() {
         let state = crate::utils::test_utils::get_app_state().await;
 
-        let user_id = sqlx::query_scalar::<_, Uuid>(
+        let user_id = sql::query_scalar::<_, Uuid>(
             "SELECT id FROM alcedocore.alcedocore_users WHERE email = 'customer@acme.example'",
         )
         .fetch_optional(&*state.database_pool)
@@ -1700,7 +1701,7 @@ mod tests {
 
         // Direct admin lookup (no ItemsService recursion) matches the DB flag.
         assert!(!is_admin_user(&state, user_id).await.unwrap());
-        let admin_id = sqlx::query_scalar::<_, Uuid>(
+        let admin_id = sql::query_scalar::<_, Uuid>(
             "SELECT id FROM alcedocore.alcedocore_users WHERE is_admin = true LIMIT 1",
         )
         .fetch_optional(&*state.database_pool)
@@ -1738,7 +1739,7 @@ mod integration_tests {
 
     /// Injects collection metadata for all collections in `schema_name`.
     async fn inject_schema_meta(state: &AppState, schema_name: &str) -> Option<i64> {
-        let rows = sqlx::query(&format!(
+        let rows = sql::query(&format!(
             "SELECT id, app_name, app_version, \"table\", name FROM \"{schema_name}\".alcedocore_collections"
         ))
         .fetch_all(&*state.database_pool)
@@ -1818,7 +1819,7 @@ mod integration_tests {
             return;
         }
 
-        let user_id = sqlx::query_scalar::<_, Uuid>(
+        let user_id = sql::query_scalar::<_, Uuid>(
             "SELECT id FROM alcedocore.alcedocore_users WHERE email = 'customer@acme.example'",
         )
         .fetch_optional(&*state.database_pool)
@@ -1846,7 +1847,7 @@ mod integration_tests {
 
         // Derive the expectation from the membership rows rather than assuming a
         // single customer: the filter is `customers_users.user = me`.
-        let expected_ids: Vec<String> = sqlx::query_scalar::<_, Uuid>(&format!(
+        let expected_ids: Vec<String> = sql::query_scalar::<_, Uuid>(&format!(
             "SELECT customer FROM \"{CRM_SCHEMA}\".customers_users WHERE \"user\" = $1"
         ))
         .bind(user_id)
@@ -1881,7 +1882,7 @@ mod integration_tests {
     async fn list_accessible_collections_filters_list_collections() {
         let state = crate::utils::test_utils::get_app_state().await;
 
-        let customer_id = sqlx::query_scalar::<_, Uuid>(
+        let customer_id = sql::query_scalar::<_, Uuid>(
             "SELECT id FROM alcedocore.alcedocore_users WHERE email = 'customer@acme.example'",
         )
         .fetch_optional(&*state.database_pool)
@@ -1892,7 +1893,7 @@ mod integration_tests {
             return;
         };
 
-        let customers_id = sqlx::query_scalar::<_, i32>(&format!(
+        let customers_id = sql::query_scalar::<_, i32>(&format!(
             "SELECT id FROM \"{CRM_SCHEMA}\".alcedocore_collections WHERE \"table\" = 'customers' ORDER BY id LIMIT 1"
         ))
         .fetch_optional(&*state.database_pool)
@@ -1903,7 +1904,7 @@ mod integration_tests {
             return;
         };
 
-        let contacts_id = sqlx::query_scalar::<_, i32>(&format!(
+        let contacts_id = sql::query_scalar::<_, i32>(&format!(
             "SELECT id FROM \"{CRM_SCHEMA}\".alcedocore_collections WHERE \"table\" = 'contacts' ORDER BY id LIMIT 1"
         ))
         .fetch_optional(&*state.database_pool)
@@ -1937,7 +1938,7 @@ mod integration_tests {
         }
 
         // A global admin bypasses read checks entirely.
-        let admin_id = sqlx::query_scalar::<_, Uuid>(
+        let admin_id = sql::query_scalar::<_, Uuid>(
             "SELECT id FROM alcedocore.alcedocore_users WHERE is_admin = true LIMIT 1",
         )
         .fetch_optional(&*state.database_pool)
@@ -2224,7 +2225,7 @@ mod integration_tests {
     async fn missing_collection_metadata_denies_access() {
         let state = crate::utils::test_utils::get_app_state().await;
 
-        let user_id = sqlx::query_scalar::<_, Uuid>(
+        let user_id = sql::query_scalar::<_, Uuid>(
             "SELECT id FROM alcedocore.alcedocore_users WHERE email = 'customer@acme.example'",
         )
         .fetch_optional(&*state.database_pool)
@@ -2257,13 +2258,13 @@ mod integration_tests {
         let state = crate::utils::test_utils::get_app_state().await;
         let email = "perm-appadmin@test.local";
 
-        sqlx::query("DELETE FROM alcedocore.alcedocore_users WHERE email = $1")
+        sql::query("DELETE FROM alcedocore.alcedocore_users WHERE email = $1")
             .bind(email)
             .execute(&*state.database_pool)
             .await
             .unwrap();
         let user_id = Uuid::new_v4();
-        sqlx::query(
+        sql::query(
             "INSERT INTO alcedocore.alcedocore_users (id, email, password_hash, is_admin) VALUES ($1,$2,'x',false)",
         )
         .bind(user_id)
@@ -2272,14 +2273,14 @@ mod integration_tests {
         .await
         .unwrap();
 
-        let role_id: Option<Uuid> = sqlx::query_scalar(&format!(
+        let role_id: Option<Uuid> = sql::query_scalar(&format!(
             "SELECT id FROM \"{CRM_SCHEMA}\".alcedocore_roles WHERE name = 'admin' LIMIT 1"
         ))
         .fetch_optional(&*state.database_pool)
         .await
         .unwrap();
         let Some(role_id) = role_id else {
-            sqlx::query("DELETE FROM alcedocore.alcedocore_users WHERE id = $1")
+            sql::query("DELETE FROM alcedocore.alcedocore_users WHERE id = $1")
                 .bind(user_id)
                 .execute(&*state.database_pool)
                 .await
@@ -2287,7 +2288,7 @@ mod integration_tests {
             eprintln!("skipping: crm admin role not seeded");
             return;
         };
-        sqlx::query(&format!(
+        sql::query(&format!(
             "INSERT INTO \"{CRM_SCHEMA}\".alcedocore_user_roles (id, user_id, role_id) VALUES ($1,$2,$3)"
         ))
         .bind(Uuid::new_v4())
@@ -2309,14 +2310,14 @@ mod integration_tests {
             access
         );
 
-        sqlx::query(&format!(
+        sql::query(&format!(
             "DELETE FROM \"{CRM_SCHEMA}\".alcedocore_user_roles WHERE user_id = $1"
         ))
         .bind(user_id)
         .execute(&*state.database_pool)
         .await
         .unwrap();
-        sqlx::query("DELETE FROM alcedocore.alcedocore_users WHERE id = $1")
+        sql::query("DELETE FROM alcedocore.alcedocore_users WHERE id = $1")
             .bind(user_id)
             .execute(&*state.database_pool)
             .await
@@ -2335,7 +2336,7 @@ mod integration_tests {
             return;
         }
 
-        let user_id = sqlx::query_scalar::<_, Uuid>(
+        let user_id = sql::query_scalar::<_, Uuid>(
             "SELECT id FROM alcedocore.alcedocore_users WHERE email = 'customer@acme.example'",
         )
         .fetch_optional(&*state.database_pool)
@@ -2407,7 +2408,7 @@ mod integration_tests {
             return;
         }
 
-        let user_id = sqlx::query_scalar::<_, Uuid>(
+        let user_id = sql::query_scalar::<_, Uuid>(
             "SELECT id FROM alcedocore.alcedocore_users WHERE email = 'customer@acme.example'",
         )
         .fetch_optional(&*state.database_pool)
@@ -2419,7 +2420,7 @@ mod integration_tests {
         };
 
         // The scoped rule is the prerequisite for this test.
-        let has_scoped_delete: bool = sqlx::query_scalar(&format!(
+        let has_scoped_delete: bool = sql::query_scalar(&format!(
             "SELECT EXISTS(
                 SELECT 1 FROM \"{HELPDESK_SCHEMA}\".alcedocore_policy_permissions pp
                 JOIN \"{HELPDESK_SCHEMA}\".alcedocore_collections c ON c.id = pp.collection
@@ -2436,7 +2437,7 @@ mod integration_tests {
 
         // In-policy pks = tickets the rule matches: a membership row for the user
         // AND manages_tickets = true (mirrors the policy filter exactly).
-        let in_policy: Vec<String> = sqlx::query_scalar::<_, Uuid>(&format!(
+        let in_policy: Vec<String> = sql::query_scalar::<_, Uuid>(&format!(
             "SELECT t.id FROM \"{HELPDESK_SCHEMA}\".tickets t
              WHERE EXISTS (
                 SELECT 1 FROM \"{CRM_SCHEMA}\".customers_users cu
@@ -2452,7 +2453,7 @@ mod integration_tests {
         .collect();
 
         // Out-of-policy pks = tickets with no matching membership.
-        let out_of_policy: Vec<String> = sqlx::query_scalar::<_, Uuid>(&format!(
+        let out_of_policy: Vec<String> = sql::query_scalar::<_, Uuid>(&format!(
             "SELECT t.id FROM \"{HELPDESK_SCHEMA}\".tickets t
              WHERE NOT EXISTS (
                 SELECT 1 FROM \"{CRM_SCHEMA}\".customers_users cu
@@ -2514,7 +2515,7 @@ mod integration_tests {
             .await
             .unwrap();
         assert_eq!(deleted, 0, "out-of-policy delete must affect no rows");
-        let still_there: bool = sqlx::query_scalar(&format!(
+        let still_there: bool = sql::query_scalar(&format!(
             "SELECT EXISTS(SELECT 1 FROM \"{HELPDESK_SCHEMA}\".tickets WHERE id = $1)"
         ))
         .bind(target.as_str().unwrap())

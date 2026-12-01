@@ -1,3 +1,4 @@
+use crate::utils::sql;
 use futures::FutureExt;
 use sqlx::{PgConnection, Postgres};
 use sqlx_migrator::error::Error;
@@ -109,7 +110,7 @@ impl Operation<Postgres> for M0001Operation {
     }
 
     async fn down(&self, connection: &mut PgConnection) -> Result<(), Error> {
-        sqlx::query("DROP SCHEMA IF EXISTS alcedocore CASCADE;")
+        sql::query("DROP SCHEMA IF EXISTS alcedocore CASCADE;")
             .execute(connection)
             .await
             .unwrap();

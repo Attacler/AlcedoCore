@@ -18,6 +18,7 @@ use crate::services::{
     items::{query::Query, service::ItemsService},
     versions::service::VersionsService,
 };
+use crate::utils::sql;
 
 /// Name of the developer key seeded from `ROOT_SYSTEM_DEVELOPER_TOKEN`. Rows
 /// carrying it are the ones deactivated when the token is rotated.
@@ -71,15 +72,13 @@ impl AuthService<'_> {
     }
 
     pub async fn is_admin(&self, user_id: Uuid) -> Result<bool, AlcedoError> {
-        let service = ItemsService::new(&self.app_state, &self.app_context, &self.collection);
-
-        let row = service
-            .get_single_item_by_pk(Value::String(user_id.to_string()))
-            .await?;
-
-        Ok(row
-            .and_then(|row| row.get("is_admin").and_then(Value::as_bool))
-            .unwrap_or(false))
+        let row = sql::query_scalar::<_, Option<bool>>(
+            "SELECT is_admin FROM alcedocore.alcedocore_users WHERE id = $1",
+        )
+        .bind(user_id)
+        .fetch_optional(self.app_state.database_pool.as_ref())
+        .await?;
+        Ok(row.flatten().unwrap_or(false))
     }
 
     pub async fn resolve_version_id(

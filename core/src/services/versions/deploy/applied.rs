@@ -1,6 +1,7 @@
 //! The `version_deployed` / `version_reverted` audit markers and the app-link
 //! lookup shared by deploy, revert and the log endpoints.
 
+use crate::utils::sql;
 use std::collections::HashMap;
 
 use serde_json::Value;
@@ -16,7 +17,7 @@ pub(crate) struct AppLink {
 }
 
 pub(crate) async fn app_links(pool: &PgPool, version_id: i32) -> Result<Vec<AppLink>, AlcedoError> {
-    let rows = sqlx::query(
+    let rows = sql::query(
         "SELECT av.id AS app_version_id, av.app_id, a.api_name \
          FROM alcedocore.alcedocore_apps_versions av \
          JOIN alcedocore.alcedocore_apps a ON a.id = av.app_id \
@@ -67,7 +68,7 @@ pub(crate) async fn applied_edits_full_for_version(
     pool: &PgPool,
     version_name: &str,
 ) -> Result<HashMap<String, AppliedEdits>, AlcedoError> {
-    let rows = sqlx::query(
+    let rows = sql::query(
         "SELECT action, metadata FROM alcedocore.alcedocore_system_logs \
          WHERE action IN ('version_deployed', 'version_reverted') AND metadata->>'version_name' = $1",
     )

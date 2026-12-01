@@ -13,6 +13,7 @@
 //! Rules OR together. The row filter may reference relation paths, so it runs in
 //! SQL through the shared `Query` machinery.
 
+use crate::utils::sql;
 use std::collections::HashSet;
 
 use serde_json::{Map, Value, json};
@@ -655,7 +656,7 @@ mod integration_tests {
     /// in-memory schema, which `get_app_state` does not populate). Mirrors the
     /// helper in `create.rs` / `read.rs`.
     async fn inject_schema_meta(state: &AppState, schema_name: &str) -> Option<i64> {
-        let rows = sqlx::query(&format!(
+        let rows = sql::query(&format!(
             "SELECT id, app_name, app_version, \"table\", name FROM \"{schema_name}\".alcedocore_collections"
         ))
         .fetch_all(&*state.database_pool)
@@ -709,7 +710,7 @@ mod integration_tests {
     }
 
     async fn collection_id(state: &AppState, schema: &str, table: &str) -> Option<i32> {
-        sqlx::query_scalar(&format!(
+        sql::query_scalar(&format!(
             "SELECT id FROM \"{schema}\".alcedocore_collections WHERE \"table\" = $1 ORDER BY id LIMIT 1"
         ))
         .bind(table)
@@ -747,7 +748,7 @@ mod integration_tests {
             format!("DELETE FROM \"{s}\".tickets WHERE subject LIKE 'ut-{marker}%'"),
         ];
         for sql in statements {
-            let _ = sqlx::query(&sql).execute(&*state.database_pool).await;
+            let _ = sql::query(&sql).execute(&*state.database_pool).await;
         }
     }
 
@@ -765,7 +766,7 @@ mod integration_tests {
         let email = format!("upd-perm-{marker}@test.local");
         let role_name = format!("upd-perm-{marker}");
 
-        sqlx::query(
+        sql::query(
             "INSERT INTO alcedocore.alcedocore_users (id, email, password_hash, is_admin) \
              VALUES ($1, $2, 'x', false)",
         )
@@ -775,7 +776,7 @@ mod integration_tests {
         .await
         .expect("insert test user");
 
-        sqlx::query(&format!(
+        sql::query(&format!(
             "INSERT INTO \"{s}\".alcedocore_roles (id, name, description, is_system) \
              VALUES ($1, $2, '', false)"
         ))
@@ -785,7 +786,7 @@ mod integration_tests {
         .await
         .expect("insert test role");
 
-        sqlx::query(&format!(
+        sql::query(&format!(
             "INSERT INTO \"{s}\".alcedocore_user_roles (id, user_id, role_id) VALUES ($1, $2, $3)"
         ))
         .bind(Uuid::new_v4())
@@ -820,7 +821,7 @@ mod integration_tests {
         let policy_id = Uuid::new_v4();
         let policy_name = format!("upd-perm-{marker}-{}", policy_id);
 
-        sqlx::query(&format!(
+        sql::query(&format!(
             "INSERT INTO \"{schema}\".alcedocore_policies (id, name, description) VALUES ($1, $2, '')"
         ))
         .bind(policy_id)
@@ -829,7 +830,7 @@ mod integration_tests {
         .await
         .expect("insert policy");
 
-        sqlx::query(&format!(
+        sql::query(&format!(
             "INSERT INTO \"{schema}\".alcedocore_role_policies (id, role_id, policy_id) VALUES ($1, $2, $3)"
         ))
         .bind(Uuid::new_v4())
@@ -839,7 +840,7 @@ mod integration_tests {
         .await
         .expect("insert role policy");
 
-        sqlx::query(&format!(
+        sql::query(&format!(
             "INSERT INTO \"{schema}\".alcedocore_policy_permissions \
              (id, policy_id, collection, action, fields, filter, field_validation) \
              VALUES ($1, $2, $3, 'update', $4::json, $5::json, $6::json)"
@@ -883,7 +884,7 @@ mod integration_tests {
     /// Inserts a ticket directly (bypassing policies) so a test can pin an exact
     /// starting `status`. Only `subject` is NOT NULL without a default.
     async fn insert_ticket(state: &AppState, subject: &str, status: &str) -> Uuid {
-        sqlx::query_scalar(&format!(
+        sql::query_scalar(&format!(
             "INSERT INTO \"{HELPDESK_SCHEMA}\".tickets (subject, status) VALUES ($1, $2) RETURNING id"
         ))
         .bind(subject)
@@ -894,7 +895,7 @@ mod integration_tests {
     }
 
     async fn ticket_status(state: &AppState, id: Uuid) -> Option<String> {
-        sqlx::query_scalar(&format!(
+        sql::query_scalar(&format!(
             "SELECT status FROM \"{HELPDESK_SCHEMA}\".tickets WHERE id = $1"
         ))
         .bind(id)
@@ -904,7 +905,7 @@ mod integration_tests {
     }
 
     async fn count_tickets_subject(state: &AppState, subject: &str) -> i64 {
-        sqlx::query_scalar(&format!(
+        sql::query_scalar(&format!(
             "SELECT COUNT(*) FROM \"{HELPDESK_SCHEMA}\".tickets WHERE subject = $1"
         ))
         .bind(subject)
@@ -1122,7 +1123,7 @@ mod integration_tests {
         .await;
 
         let email = insert_ticket(&state, "ut-rowfilter-email", "open").await;
-        sqlx::query(&format!(
+        sql::query(&format!(
             "UPDATE \"{HELPDESK_SCHEMA}\".tickets SET channel = 'phone' WHERE id = $1"
         ))
         .bind(email)
@@ -1130,7 +1131,7 @@ mod integration_tests {
         .await
         .unwrap();
         let phone = insert_ticket(&state, "ut-rowfilter-phone", "open").await;
-        sqlx::query(&format!(
+        sql::query(&format!(
             "UPDATE \"{HELPDESK_SCHEMA}\".tickets SET channel = 'phone' WHERE id = $1"
         ))
         .bind(phone)
@@ -1138,7 +1139,7 @@ mod integration_tests {
         .await
         .unwrap();
         // `email` is on the (default) email channel; `phone` is not.
-        sqlx::query(&format!(
+        sql::query(&format!(
             "UPDATE \"{HELPDESK_SCHEMA}\".tickets SET channel = 'email' WHERE id = $1"
         ))
         .bind(email)
@@ -1225,7 +1226,7 @@ mod integration_tests {
 
         // A row the strict rule does NOT cover.
         let high = insert_ticket(&state, "ut-perm-high", "open").await;
-        sqlx::query(&format!(
+        sql::query(&format!(
             "UPDATE \"{HELPDESK_SCHEMA}\".tickets SET priority = 'high' WHERE id = $1"
         ))
         .bind(high)
@@ -1301,7 +1302,7 @@ mod integration_tests {
 
         // Nothing was written, not even the eligible row.
         for id in [yes, no] {
-            let assignee: Option<String> = sqlx::query_scalar(&format!(
+            let assignee: Option<String> = sql::query_scalar(&format!(
                 "SELECT assignee FROM \"{HELPDESK_SCHEMA}\".tickets WHERE id = $1"
             ))
             .bind(id)
@@ -1517,7 +1518,7 @@ mod integration_tests {
             eprintln!("skipping: crm010production not seeded");
             return;
         }
-        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM crm010production.customers")
+        let count: i64 = sql::query_scalar("SELECT COUNT(*) FROM crm010production.customers")
             .fetch_one(&*state.database_pool)
             .await
             .unwrap();

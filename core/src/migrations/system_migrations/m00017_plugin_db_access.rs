@@ -1,3 +1,4 @@
+use crate::utils::sql;
 use sqlx::{PgConnection, Postgres};
 use sqlx_migrator::error::Error;
 use sqlx_migrator::migration::Migration;
@@ -15,7 +16,7 @@ pub(crate) struct M0017Operation;
 #[async_trait::async_trait]
 impl Operation<Postgres> for M0017Operation {
     async fn up(&self, connection: &mut PgConnection) -> Result<(), Error> {
-        sqlx::query(
+        sql::query(
             "CREATE TABLE IF NOT EXISTS alcedocore.alcedocore_plugin_db_access (\
              install_id bigint PRIMARY KEY \
                  REFERENCES alcedocore.alcedocore_plugins_installs(id) ON DELETE CASCADE,\
@@ -30,17 +31,17 @@ impl Operation<Postgres> for M0017Operation {
         // CREATE SCHEMA grants USAGE+CREATE to PUBLIC by default; the global
         // schema holds users and password hashes, so lock it down. The core
         // connects as a superuser and is unaffected.
-        sqlx::query("REVOKE ALL ON SCHEMA alcedocore FROM PUBLIC")
+        sql::query("REVOKE ALL ON SCHEMA alcedocore FROM PUBLIC")
             .execute(&mut *connection)
             .await?;
         Ok(())
     }
 
     async fn down(&self, connection: &mut PgConnection) -> Result<(), Error> {
-        sqlx::query("DROP TABLE IF EXISTS alcedocore.alcedocore_plugin_db_access CASCADE;")
+        sql::query("DROP TABLE IF EXISTS alcedocore.alcedocore_plugin_db_access CASCADE;")
             .execute(&mut *connection)
             .await?;
-        sqlx::query("GRANT USAGE, CREATE ON SCHEMA alcedocore TO PUBLIC")
+        sql::query("GRANT USAGE, CREATE ON SCHEMA alcedocore TO PUBLIC")
             .execute(&mut *connection)
             .await?;
         Ok(())

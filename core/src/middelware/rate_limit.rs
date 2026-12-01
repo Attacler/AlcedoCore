@@ -25,11 +25,37 @@ pub async fn rate_limit_middleware(
         return Ok(next.run(request).await);
     }
 
+    if let Some(rid) = request
+        .headers()
+        .get("x-request-id")
+        .and_then(|v| v.to_str().ok())
+        .filter(|s| !s.is_empty())
+    {
+        let plugin = state
+            .cache
+            .get(&format!("plugin_req:{}", rid))
+            .await
+            .ok()
+            .flatten()
+            .is_some();
+        if plugin {
+            return Ok(next.run(request).await);
+        }
+    }
+
     let client_ip = request
         .headers()
-        .get("x-forwarded-for")
+        .get("x-request-id")
         .and_then(|v| v.to_str().ok())
-        .map(|s| s.split(',').next().unwrap_or(s).trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("rid:{}", s))
+        .or_else(|| {
+            request
+                .headers()
+                .get("x-forwarded-for")
+                .and_then(|v| v.to_str().ok())
+                .map(|s| s.split(',').next().unwrap_or(s).trim().to_string())
+        })
         .unwrap_or_else(|| "unknown".to_string());
 
     let (max_requests, window_seconds) = if path.starts_with("/api/platform/auth") {

@@ -1,3 +1,4 @@
+use crate::utils::sql;
 use sqlx::{PgConnection, Postgres};
 use sqlx_migrator::error::Error;
 use sqlx_migrator::migration::Migration;
@@ -31,7 +32,7 @@ impl Operation<Postgres> for M0009Operation {
               END LOOP;
             END $$;"#
         );
-        sqlx::query(&drop_wrong).execute(&mut *connection).await?;
+        sql::query(&drop_wrong).execute(&mut *connection).await?;
 
         let add_correct = format!(
             r#"DO $$
@@ -48,14 +49,14 @@ impl Operation<Postgres> for M0009Operation {
               END IF;
             END $$;"#
         );
-        sqlx::query(&add_correct).execute(&mut *connection).await?;
+        sql::query(&add_correct).execute(&mut *connection).await?;
 
         Ok(())
     }
 
     async fn down(&self, connection: &mut PgConnection) -> Result<(), Error> {
         let schema = quote(&self.app_context.schema_name());
-        sqlx::query(&format!(
+        sql::query(&format!(
             "ALTER TABLE {schema}.\"alcedocore_policy_permissions\" DROP CONSTRAINT IF EXISTS \"fk_alcedocore_policy_permissions_policy_id\";"
         ))
         .execute(&mut *connection)

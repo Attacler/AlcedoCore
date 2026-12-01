@@ -1,3 +1,4 @@
+use crate::utils::sql;
 use sea_query::Expr;
 use sqlx::{PgConnection, Postgres};
 use sqlx_migrator::error::Error;
@@ -197,7 +198,7 @@ impl Operation<Postgres> for M0004Operation {
     }
 
     async fn down(&self, connection: &mut PgConnection) -> Result<(), Error> {
-        sqlx::query("DROP TABLE IF EXISTS alcedocore_roles,alcedocore_role_scopes,alcedocore_user_roles,alcedocore_policies,alcedocore_role_policies,alcedocore_policy_permissions CASCADE;")
+        sql::query("DROP TABLE IF EXISTS alcedocore_roles,alcedocore_role_scopes,alcedocore_user_roles,alcedocore_policies,alcedocore_role_policies,alcedocore_policy_permissions CASCADE;")
             .execute(connection)
             .await
             .unwrap();

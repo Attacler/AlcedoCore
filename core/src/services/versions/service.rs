@@ -1,3 +1,4 @@
+use crate::utils::sql;
 use serde_json::{Map, Value};
 
 use std::collections::HashMap;
@@ -115,7 +116,7 @@ impl VersionsService<'_> {
         // Attach the apps already deployed from each version (recorded in the
         // global `version_deployed` markers) so callers can hide deployed
         // `app_created` edits.
-        let markers = sqlx::query(
+        let markers = sql::query(
             "SELECT metadata FROM alcedocore.alcedocore_system_logs \
              WHERE action = 'version_deployed'",
         )
@@ -180,11 +181,11 @@ impl VersionsService<'_> {
         // inside the tx; the unique index from m00019 is the backstop if a
         // race still slips through.
         let mut tx = self.app_state.database_pool.begin().await?;
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtext('version:' || $1))")
+        sql::query("SELECT pg_advisory_xact_lock(hashtext('version:' || $1))")
             .bind(version_name)
             .execute(&mut *tx)
             .await?;
-        let exists: bool = sqlx::query_scalar(
+        let exists: bool = sql::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM alcedocore.alcedocore_versions WHERE version_name = $1)",
         )
         .bind(version_name)
@@ -317,7 +318,7 @@ impl VersionsService<'_> {
         }
 
         let pool = &*self.app_state.database_pool;
-        let links = sqlx::query(
+        let links = sql::query(
             "SELECT av.app_id, a.api_name \
              FROM alcedocore.alcedocore_apps_versions av \
              JOIN alcedocore.alcedocore_apps a ON a.id = av.app_id \
@@ -411,7 +412,7 @@ impl VersionsService<'_> {
             // means this run never linked it, but an earlier partial run may
             // have) — remove the link, never drop schemas here.
             for (app_id, _) in &failures {
-                sqlx::query(
+                sql::query(
                     "DELETE FROM alcedocore.alcedocore_apps_versions \
                      WHERE version_id = $1 AND app_id = $2",
                 )

@@ -4,6 +4,7 @@
 //! logs, production relation names since the clone) and matches in memory —
 //! no per-edit queries.
 
+use crate::utils::sql;
 use std::collections::{HashMap, HashSet};
 
 use serde_json::{Value, json};
@@ -70,7 +71,7 @@ pub(crate) async fn check_conflicts(
         let prod_schema = format!("{}010production", link.api_name);
 
         // ONE query: production system-log actions since the version was cloned.
-        let sys_rows: Vec<(String, String, Option<String>)> = sqlx::query_as(&format!(
+        let sys_rows: Vec<(String, String, Option<String>)> = sql::query_as(&format!(
             "SELECT action, target, metadata->>'id' AS meta_id FROM {} \
              WHERE created_at > (SELECT created_at FROM alcedocore.alcedocore_versions WHERE id = $1)",
             qtable(&prod_schema, "alcedocore_system_logs")
@@ -84,7 +85,7 @@ pub(crate) async fn check_conflicts(
         }
 
         // ONE query: production collection-log actions since the clone.
-        let col_rows: Vec<(String, String, Value)> = sqlx::query_as(&format!(
+        let col_rows: Vec<(String, String, Value)> = sql::query_as(&format!(
             "SELECT action, collection_name, item_id FROM {} \
              WHERE created_at > (SELECT created_at FROM alcedocore.alcedocore_versions WHERE id = $1)",
             qtable(&prod_schema, "alcedocore_collection_logs")
@@ -248,7 +249,7 @@ async fn field_rows(
     collection_ids: &[i64],
     ids: &[String],
 ) -> Result<HashMap<String, (String, Option<String>, Value)>, AlcedoError> {
-    let rows: Vec<(String, String, String, Option<String>, Value)> = sqlx::query_as(&format!(
+    let rows: Vec<(String, String, String, Option<String>, Value)> = sql::query_as(&format!(
         "SELECT f.collection_id::text || ':' || f.api_name AS key, f.id::text, f.api_name, \
                 c.\"table\", f.options \
          FROM {} f \
@@ -275,7 +276,7 @@ async fn all_field_rows(
     pool: &PgPool,
     schema: &str,
 ) -> Result<HashMap<String, (String, Option<String>, Value)>, AlcedoError> {
-    let rows: Vec<(String, String, Option<String>, Option<Value>)> = sqlx::query_as(&format!(
+    let rows: Vec<(String, String, Option<String>, Option<Value>)> = sql::query_as(&format!(
         "SELECT f.collection_id::text || ':' || f.api_name AS key, f.api_name, \
                 c.\"table\", f.options \
          FROM {} f \

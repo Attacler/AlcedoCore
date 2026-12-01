@@ -1,3 +1,4 @@
+use crate::utils::sql;
 use futures::FutureExt;
 use sea_query::Expr;
 use sqlx::{PgConnection, Postgres};
@@ -65,7 +66,7 @@ impl Operation<Postgres> for M0003Operation {
     }
 
     async fn down(&self, connection: &mut PgConnection) -> Result<(), Error> {
-        sqlx::query("DROP TABLE IF EXISTS alcedocore_settings CASCADE;")
+        sql::query("DROP TABLE IF EXISTS alcedocore_settings CASCADE;")
             .execute(connection)
             .await
             .unwrap();

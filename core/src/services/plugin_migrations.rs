@@ -1,3 +1,4 @@
+use crate::utils::sql;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -43,10 +44,10 @@ impl PluginMigrationEngine {
 
     async fn ensure_schema(&self) -> Result<(), AlcedoError> {
         let mut tx = self.pool.begin().await?;
-        sqlx::query(&format!("CREATE SCHEMA IF NOT EXISTS \"{}\"", self.schema))
+        sql::query(&format!("CREATE SCHEMA IF NOT EXISTS \"{}\"", self.schema))
             .execute(&mut *tx)
             .await?;
-        sqlx::query(&format!(
+        sql::query(&format!(
             "REVOKE ALL ON SCHEMA \"{}\" FROM PUBLIC",
             self.schema
         ))
@@ -56,43 +57,43 @@ impl PluginMigrationEngine {
         // idempotent, and covers schemas that were dropped and recreated.
         let role = plugin_role_name(self.install_id);
         let role_exists: bool =
-            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_roles WHERE rolname = $1)")
+            sql::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_roles WHERE rolname = $1)")
                 .bind(&role)
                 .fetch_one(&mut *tx)
                 .await?;
         if role_exists {
-            sqlx::query(&format!(
+            sql::query(&format!(
                 "GRANT ALL ON SCHEMA \"{}\" TO \"{role}\"",
                 self.schema
             ))
             .execute(&mut *tx)
             .await?;
-            sqlx::query(&format!(
+            sql::query(&format!(
                 "GRANT ALL ON ALL TABLES IN SCHEMA \"{}\" TO \"{role}\"",
                 self.schema
             ))
             .execute(&mut *tx)
             .await?;
-            sqlx::query(&format!(
+            sql::query(&format!(
                 "GRANT ALL ON ALL SEQUENCES IN SCHEMA \"{}\" TO \"{role}\"",
                 self.schema
             ))
             .execute(&mut *tx)
             .await?;
-            sqlx::query(&format!(
+            sql::query(&format!(
                 "ALTER DEFAULT PRIVILEGES IN SCHEMA \"{}\" GRANT ALL ON TABLES TO \"{role}\"",
                 self.schema
             ))
             .execute(&mut *tx)
             .await?;
-            sqlx::query(&format!(
+            sql::query(&format!(
                 "ALTER DEFAULT PRIVILEGES IN SCHEMA \"{}\" GRANT ALL ON SEQUENCES TO \"{role}\"",
                 self.schema
             ))
             .execute(&mut *tx)
             .await?;
         }
-        sqlx::query(&format!(
+        sql::query(&format!(
             "CREATE TABLE IF NOT EXISTS \"{}\".schema_migrations (\
              version varchar PRIMARY KEY,\
              name varchar NOT NULL,\
@@ -108,7 +109,7 @@ impl PluginMigrationEngine {
     /// The versions already applied, with their timestamps. Empty (not an
     /// error) when the install has never run a migration.
     pub async fn applied(&self) -> Result<HashMap<String, DateTime<Utc>>, AlcedoError> {
-        let exists: bool = sqlx::query_scalar(
+        let exists: bool = sql::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM information_schema.schemata WHERE schema_name = $1)",
         )
         .bind(&self.schema)
@@ -118,7 +119,7 @@ impl PluginMigrationEngine {
             return Ok(HashMap::new());
         }
 
-        let rows = sqlx::query(&format!(
+        let rows = sql::query(&format!(
             "SELECT version, applied_at FROM \"{}\".schema_migrations",
             self.schema
         ))
@@ -168,7 +169,7 @@ impl PluginMigrationEngine {
                     .push(format!("{} {}: migration failed", file.version, file.name));
                 break;
             }
-            let recorded = sqlx::query(&format!(
+            let recorded = sql::query(&format!(
                 "INSERT INTO \"{}\".schema_migrations (version, name) VALUES ($1, $2)",
                 self.schema
             ))
@@ -217,7 +218,7 @@ impl PluginMigrationEngine {
             );
             let mut tx = self.pool.begin().await?;
             run_script(&mut tx, &script).await?;
-            sqlx::query(&format!(
+            sql::query(&format!(
                 "DELETE FROM \"{}\".schema_migrations WHERE version = $1",
                 self.schema
             ))
@@ -238,7 +239,7 @@ async fn run_script(
     script: &str,
 ) -> Result<(), sqlx::Error> {
     for stmt in split_sql_statements(script) {
-        sqlx::query(stmt).execute(&mut **tx).await?;
+        sql::query(stmt).execute(&mut **tx).await?;
     }
     Ok(())
 }
@@ -374,7 +375,7 @@ pub async fn plugin_schema(
     slug: &str,
     schema: &str,
 ) -> Result<serde_json::Value, AlcedoError> {
-    let exists: bool = sqlx::query_scalar(
+    let exists: bool = sql::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM information_schema.schemata WHERE schema_name = $1)",
     )
     .bind(schema)
@@ -389,7 +390,7 @@ pub async fn plugin_schema(
         }));
     }
 
-    let table_names: Vec<String> = sqlx::query_scalar(
+    let table_names: Vec<String> = sql::query_scalar(
         "SELECT table_name::text FROM information_schema.tables \
          WHERE table_schema = $1 AND table_type = 'BASE TABLE' \
          AND table_name NOT IN ('schema_migrations', '_sqlx_migrations') \
@@ -401,7 +402,7 @@ pub async fn plugin_schema(
 
     let mut tables = Vec::new();
     for table_name in table_names {
-        let columns: Vec<(String, String, String, Option<String>)> = sqlx::query_as(
+        let columns: Vec<(String, String, String, Option<String>)> = sql::query_as(
             "SELECT column_name::text, udt_name::text, is_nullable::text, column_default::text \
              FROM information_schema.columns \
              WHERE table_schema = $1 AND table_name = $2 \
@@ -412,7 +413,7 @@ pub async fn plugin_schema(
         .fetch_all(pool)
         .await?;
 
-        let pk_rows: Vec<(String, String)> = sqlx::query_as(
+        let pk_rows: Vec<(String, String)> = sql::query_as(
             "SELECT tc.constraint_name::text, kcu.column_name::text \
              FROM information_schema.table_constraints tc \
              JOIN information_schema.key_column_usage kcu \
@@ -427,7 +428,7 @@ pub async fn plugin_schema(
         .fetch_all(pool)
         .await?;
 
-        let fk_rows: Vec<(String, String, String, String, String)> = sqlx::query_as(
+        let fk_rows: Vec<(String, String, String, String, String)> = sql::query_as(
             "SELECT rc.constraint_name::text, kcu.column_name::text, \
                     ccu.table_schema::text, ccu.table_name::text, ccu.column_name::text \
              FROM information_schema.referential_constraints rc \

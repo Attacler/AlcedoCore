@@ -1,7 +1,7 @@
+use crate::utils::sql;
 use sqlx::{Pool, Postgres};
-use sqlx_migrator::Info;
 use sqlx_migrator::migration::Migration;
-use sqlx_migrator::{Migrate, Migrator, Plan, vec_box};
+use sqlx_migrator::{Dialect, Migrator, Plan, vec_box};
 
 use crate::migrations::generate_app_state_for_migrations;
 use crate::services::collections::schema::SchemaService;
@@ -155,7 +155,7 @@ pub async fn run_app_migrations(database_pool: &Pool<Postgres>) {
             request_id: None,
         };
 
-        sqlx::query(&format!(
+        sql::query(&format!(
             "CREATE SCHEMA IF NOT EXISTS {}",
             app_context.schema_name()
         ))
@@ -166,7 +166,7 @@ pub async fn run_app_migrations(database_pool: &Pool<Postgres>) {
         // CREATE SCHEMA grants USAGE+CREATE to PUBLIC by default; app schemas
         // are reachable only by the core (superuser) and per-install plugin
         // roles, never by PUBLIC.
-        sqlx::query(&format!(
+        sql::query(&format!(
             "REVOKE ALL ON SCHEMA {} FROM PUBLIC",
             app_context.schema_name()
         ))
@@ -174,9 +174,9 @@ pub async fn run_app_migrations(database_pool: &Pool<Postgres>) {
         .await
         .unwrap();
 
-        let mut migrator = Migrator::default()
-            .set_schema(app_context.schema_name())
-            .unwrap();
+        let mut migrator = Migrator::new(
+            Dialect::postgres_with(None, Some(app_context.schema_name().as_str())).unwrap(),
+        );
 
         migrator.add_migrations(migrations(app_context)).unwrap();
         let mut conn = database_pool.acquire().await.unwrap();

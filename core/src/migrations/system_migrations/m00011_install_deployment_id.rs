@@ -1,3 +1,4 @@
+use crate::utils::sql;
 use sqlx::{PgConnection, Postgres};
 use sqlx_migrator::error::Error;
 use sqlx_migrator::migration::Migration;
@@ -8,7 +9,7 @@ pub(crate) struct M0011Operation;
 #[async_trait::async_trait]
 impl Operation<Postgres> for M0011Operation {
     async fn up(&self, connection: &mut PgConnection) -> Result<(), Error> {
-        sqlx::query(
+        sql::query(
             "ALTER TABLE alcedocore.alcedocore_plugins_installs \
              ADD COLUMN IF NOT EXISTS deployment_id varchar;",
         )
@@ -18,7 +19,7 @@ impl Operation<Postgres> for M0011Operation {
     }
 
     async fn down(&self, connection: &mut PgConnection) -> Result<(), Error> {
-        sqlx::query(
+        sql::query(
             "ALTER TABLE alcedocore.alcedocore_plugins_installs \
              DROP COLUMN IF EXISTS deployment_id;",
         )

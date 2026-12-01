@@ -140,6 +140,14 @@ impl FromRequestParts<AppState> for AuthLevel {
             Some(request_id) => lookup_plugin_identity(state, request_id).await,
             None => None,
         } {
+            if let Some(uid) = parts
+                .headers
+                .get("x-plugin-user-id")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| uuid::Uuid::parse_str(s).ok())
+            {
+                return Ok(AuthLevel::User(uid));
+            }
             return Ok(AuthLevel::Plugin(identity));
         }
 

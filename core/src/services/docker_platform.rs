@@ -7,6 +7,7 @@
 //! key: `plugin_{install_id}`. That name is the deployment id persisted on the
 //! install row and the DNS name the proxy resolves on the overlay network.
 
+use crate::utils::sql;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -436,7 +437,7 @@ impl DockerPlatform {
         &self,
         slug: &str,
     ) -> Result<Option<DockerCredentials>, AlcedoError> {
-        let row = sqlx::query(
+        let row = sql::query(
             "SELECT r.auth_type, r.username, r.password, r.url, r.pull_url
              FROM alcedocore.alcedocore_plugins p
              JOIN alcedocore.alcedocore_registries r ON r.id = p.registry_id
@@ -446,8 +447,22 @@ impl DockerPlatform {
         .fetch_optional(&*self.pool)
         .await?;
 
-        let Some(row) = row else {
-            return Ok(None);
+        // No catalog row yet (e.g. previewing a system plugin before it is
+        // registered): fall back to the system registry (id 0).
+        let row = match row {
+            Some(row) => row,
+            None => {
+                let fallback = sql::query(
+                    "SELECT auth_type, username, password, url, pull_url \
+                     FROM alcedocore.alcedocore_registries WHERE id = 0",
+                )
+                .fetch_optional(&*self.pool)
+                .await?;
+                match fallback {
+                    Some(r) => r,
+                    None => return Ok(None),
+                }
+            }
         };
 
         let url: Option<String> = row.try_get("url").unwrap_or(None);
@@ -500,8 +515,8 @@ impl DockerPlatform {
         let username: Option<String> = row.try_get("username").unwrap_or(None);
         let stored: Option<String> = row.try_get("password").unwrap_or(None);
 
-        let password: Option<String> = stored.map(|stored| {
-            match encryption::decrypt(&stored) {
+        let password: Option<String> = stored.map(|stored: String| {
+            match encryption::decrypt(stored.as_str()) {
                 Ok(plaintext) => plaintext,
                 // Tolerate rows written before encryption was introduced.
                 Err(_) => {

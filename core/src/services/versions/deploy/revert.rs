@@ -4,6 +4,7 @@
 //! backup exists — only the changes recorded in the logs are undone. Runs in
 //! ONE transaction per app, so a failure changes nothing for that app.
 
+use crate::utils::sql;
 use std::collections::HashMap;
 
 use serde_json::{Value, json};
@@ -37,7 +38,7 @@ impl VersionsService<'_> {
         // released by the guard's drop when this returns).
         let _lock = acquire_deploy_lock(pool).await?;
 
-        let version: Option<(String,)> = sqlx::query_as(
+        let version: Option<(String,)> = sql::query_as(
             "SELECT version_name FROM alcedocore.alcedocore_versions WHERE id = $1",
         )
         .bind(version_id)
@@ -75,7 +76,7 @@ impl VersionsService<'_> {
 
             // System-log (metadata/schema) edits, newest first.
             if !entry.system_ids.is_empty() {
-                let rows = sqlx::query(&format!(
+                let rows = sql::query(&format!(
                     "SELECT id, action, target, metadata, metadata->>'name' AS meta_name \
                      FROM {} WHERE id = ANY($1) ORDER BY id DESC",
                     qtable(&ver_schema, "alcedocore_system_logs")
@@ -108,7 +109,7 @@ impl VersionsService<'_> {
                         // children first); for a created collection also drop
                         // its user table.
                         if let Some(key) = &key {
-                            let fk_children: Vec<(String, String, String)> = sqlx::query_as(
+                            let fk_children: Vec<(String, String, String)> = sql::query_as(
                                 "SELECT n.nspname, cl.relname, \
                                         (SELECT a.attname FROM pg_attribute a \
                                          WHERE a.attrelid = con.conrelid AND a.attnum = con.conkey[1]) \
@@ -122,7 +123,7 @@ impl VersionsService<'_> {
                             .fetch_all(&mut *tx)
                             .await?;
                             for (child_schema, child_table, child_col) in &fk_children {
-                                sqlx::query(&format!(
+                                sql::query(&format!(
                                     "DELETE FROM {} WHERE {}::text = $1",
                                     qtable(child_schema, child_table),
                                     qident(child_col),
@@ -131,7 +132,7 @@ impl VersionsService<'_> {
                                 .execute(&mut *tx)
                                 .await?;
                             }
-                            sqlx::query(&format!(
+                            sql::query(&format!(
                                 "DELETE FROM {} WHERE {}::text = $1",
                                 qtable(&prod_schema, &target),
                                 qident(&pk),
@@ -142,7 +143,7 @@ impl VersionsService<'_> {
                         }
                         if action == "collection_created" {
                             if let Some(name) = &meta_name {
-                                sqlx::query(&format!(
+                                sql::query(&format!(
                                     "DROP TABLE IF EXISTS {}",
                                     qtable(&prod_schema, name)
                                 ))
@@ -152,7 +153,7 @@ impl VersionsService<'_> {
                         }
                     } else if action.ends_with("_deleted") {
                         // Inverse of a delete: re-insert the old row from metadata.
-                        sqlx::query(&format!(
+                        sql::query(&format!(
                             "INSERT INTO {t} OVERRIDING SYSTEM VALUE \
                              SELECT * FROM jsonb_populate_record(NULL::{t}, $1::jsonb)",
                             t = qtable(&prod_schema, &target),
@@ -169,7 +170,7 @@ impl VersionsService<'_> {
                             .map(|c| format!("{} = EXCLUDED.{}", qident(c), qident(c)))
                             .collect::<Vec<_>>()
                             .join(", ");
-                        sqlx::query(&format!(
+                        sql::query(&format!(
                             "INSERT INTO {t} OVERRIDING SYSTEM VALUE \
                              SELECT * FROM jsonb_populate_record(NULL::{t}, $1::jsonb) \
                              ON CONFLICT ({pk}) DO UPDATE SET {set_clause}",
@@ -187,7 +188,7 @@ impl VersionsService<'_> {
 
             // Collection-log (user item) edits, newest first.
             if !entry.collection_ids.is_empty() {
-                let rows = sqlx::query(&format!(
+                let rows = sql::query(&format!(
                     "SELECT id, action, collection_name, item_id, diff \
                      FROM {} WHERE id = ANY($1) ORDER BY id DESC",
                     qtable(&ver_schema, "alcedocore_collection_logs")
@@ -221,7 +222,7 @@ impl VersionsService<'_> {
                     match action.as_str() {
                         "item_created" => {
                             // Inverse of a create: delete the row.
-                            sqlx::query(&format!(
+                            sql::query(&format!(
                                 "DELETE FROM {} WHERE {}::text = $1",
                                 qtable(&prod_schema, &collection),
                                 qident(&pk),
@@ -242,7 +243,7 @@ impl VersionsService<'_> {
                                     );
                                 }
                             }
-                            sqlx::query(&format!(
+                            sql::query(&format!(
                                 "INSERT INTO {t} OVERRIDING SYSTEM VALUE \
                                  SELECT * FROM jsonb_populate_record(NULL::{t}, $1::jsonb)",
                                 t = qtable(&prod_schema, &collection),
@@ -290,7 +291,7 @@ impl VersionsService<'_> {
                                 qident(&pk),
                                 pk_pos,
                             );
-                            let mut q = sqlx::query(&update_sql);
+                            let mut q = sql::query(&update_sql);
                             for (_, v) in &fields {
                                 q = q.bind(v);
                             }

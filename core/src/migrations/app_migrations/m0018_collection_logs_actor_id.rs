@@ -1,3 +1,4 @@
+use crate::utils::sql;
 use sqlx::{PgConnection, Postgres};
 use sqlx_migrator::error::Error;
 use sqlx_migrator::migration::Migration;
@@ -17,12 +18,12 @@ pub(crate) struct M0018Operation {
 impl Operation<Postgres> for M0018Operation {
     async fn up(&self, connection: &mut PgConnection) -> Result<(), Error> {
         let schema = quote(&self.app_context.schema_name());
-        sqlx::query(&format!(
+        sql::query(&format!(
             r#"ALTER TABLE {schema}."alcedocore_collection_logs" ADD COLUMN IF NOT EXISTS "actor_id" uuid;"#
         ))
         .execute(&mut *connection)
         .await?;
-        sqlx::query(&format!(
+        sql::query(&format!(
             r#"CREATE INDEX IF NOT EXISTS "idx_alcedocore_collection_logs_actor_id" ON {schema}."alcedocore_collection_logs" ("actor_id");"#
         ))
         .execute(&mut *connection)
@@ -32,12 +33,12 @@ impl Operation<Postgres> for M0018Operation {
 
     async fn down(&self, connection: &mut PgConnection) -> Result<(), Error> {
         let schema = quote(&self.app_context.schema_name());
-        sqlx::query(&format!(
+        sql::query(&format!(
             r#"DROP INDEX IF EXISTS {schema}."idx_alcedocore_collection_logs_actor_id";"#
         ))
         .execute(&mut *connection)
         .await?;
-        sqlx::query(&format!(
+        sql::query(&format!(
             r#"ALTER TABLE {schema}."alcedocore_collection_logs" DROP COLUMN IF EXISTS "actor_id";"#
         ))
         .execute(&mut *connection)

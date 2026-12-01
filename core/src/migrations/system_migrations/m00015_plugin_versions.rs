@@ -1,3 +1,4 @@
+use crate::utils::sql;
 use sqlx::{PgConnection, Postgres};
 use sqlx_migrator::error::Error;
 use sqlx_migrator::migration::Migration;
@@ -15,7 +16,7 @@ pub(crate) struct M0015Operation;
 #[async_trait::async_trait]
 impl Operation<Postgres> for M0015Operation {
     async fn up(&self, connection: &mut PgConnection) -> Result<(), Error> {
-        sqlx::query(
+        sql::query(
             "CREATE TABLE IF NOT EXISTS alcedocore.alcedocore_plugin_versions (\
              id BIGSERIAL PRIMARY KEY,\
              install_id BIGINT NOT NULL \
@@ -34,7 +35,7 @@ impl Operation<Postgres> for M0015Operation {
         .await?;
 
         // Fast lookup of the active version per install.
-        sqlx::query(
+        sql::query(
             "CREATE INDEX IF NOT EXISTS idx_alcedocore_plugin_versions_active \
              ON alcedocore.alcedocore_plugin_versions(install_id, is_active) \
              WHERE is_active = TRUE;",
@@ -43,7 +44,7 @@ impl Operation<Postgres> for M0015Operation {
         .await?;
 
         // Fast lookup of draining versions (for future graceful rollout).
-        sqlx::query(
+        sql::query(
             "CREATE INDEX IF NOT EXISTS idx_alcedocore_plugin_versions_draining \
              ON alcedocore.alcedocore_plugin_versions(status) \
              WHERE status = 'draining';",
@@ -55,7 +56,7 @@ impl Operation<Postgres> for M0015Operation {
     }
 
     async fn down(&self, connection: &mut PgConnection) -> Result<(), Error> {
-        sqlx::query("DROP TABLE IF EXISTS alcedocore.alcedocore_plugin_versions CASCADE;")
+        sql::query("DROP TABLE IF EXISTS alcedocore.alcedocore_plugin_versions CASCADE;")
             .execute(&mut *connection)
             .await?;
         Ok(())

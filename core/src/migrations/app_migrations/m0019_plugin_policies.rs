@@ -1,3 +1,4 @@
+use crate::utils::sql;
 use sea_query::Expr;
 use sqlx::{PgConnection, Postgres};
 use sqlx_migrator::error::Error;
@@ -59,7 +60,7 @@ impl Operation<Postgres> for M0019Operation {
                     // One assignment per (plugin, policy); re-assigning is an
                     // upsert rather than a second row.
                     let schema = quote(&app_context.schema_name());
-                    sqlx::query(&format!(
+                    sql::query(&format!(
                         r#"CREATE UNIQUE INDEX IF NOT EXISTS "uq_alcedocore_plugin_policies" ON {schema}."alcedocore_plugin_policies" ("plugin_slug", "policy_id");"#
                     ))
                     .execute(&mut **tx)
@@ -75,7 +76,7 @@ impl Operation<Postgres> for M0019Operation {
     }
 
     async fn down(&self, connection: &mut PgConnection) -> Result<(), Error> {
-        sqlx::query("DROP TABLE IF EXISTS alcedocore_plugin_policies CASCADE;")
+        sql::query("DROP TABLE IF EXISTS alcedocore_plugin_policies CASCADE;")
             .execute(&mut *connection)
             .await?;
         Ok(())

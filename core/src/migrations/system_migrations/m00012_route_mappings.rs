@@ -1,3 +1,4 @@
+use crate::utils::sql;
 use futures::FutureExt;
 use sea_query::{Alias, Expr, ForeignKey, ForeignKeyAction};
 use sqlx::{PgConnection, Postgres};
@@ -90,7 +91,7 @@ impl Operation<Postgres> for M0012Operation {
                         .await?;
 
                     // At least one of domain / path_prefix must be set.
-                    sqlx::query(
+                    sql::query(
                         "ALTER TABLE alcedocore.alcedocore_route_mappings \
                          ADD CONSTRAINT chk_route_mappings_domain_or_prefix \
                          CHECK (domain IS NOT NULL OR path_prefix IS NOT NULL)",
@@ -102,7 +103,7 @@ impl Operation<Postgres> for M0012Operation {
                     // distinct in Postgres, so multiple NULL-domain rows with
                     // the same prefix are allowed — the API layer enforces
                     // stricter overlap rules.
-                    sqlx::query(
+                    sql::query(
                         "CREATE UNIQUE INDEX IF NOT EXISTS uq_alcedocore_route_mappings \
                          ON alcedocore.alcedocore_route_mappings(domain, path_prefix)",
                     )
@@ -119,7 +120,7 @@ impl Operation<Postgres> for M0012Operation {
     }
 
     async fn down(&self, connection: &mut PgConnection) -> Result<(), Error> {
-        sqlx::query("DROP TABLE IF EXISTS alcedocore.alcedocore_route_mappings CASCADE;")
+        sql::query("DROP TABLE IF EXISTS alcedocore.alcedocore_route_mappings CASCADE;")
             .execute(&mut *connection)
             .await
             .unwrap();

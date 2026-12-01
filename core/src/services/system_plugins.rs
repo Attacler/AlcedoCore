@@ -16,6 +16,7 @@
 //! `alcedocore_plugins` catalog table — the DB is the source of truth after
 //! registration.
 
+use crate::utils::sql;
 use std::collections::HashMap;
 
 use axum::body::Body;
@@ -82,7 +83,9 @@ pub async fn bootstrap(state: &AppState) {
 /// Fetch the remote manifest and deploy every listed system plugin.
 async fn deploy_from_manifest(state: &AppState, url: &str) -> Result<(), AlcedoError> {
     let core_version = env!("CARGO_PKG_VERSION");
-    let fetch_url = format!("{}?core_version={}", url.trim_end_matches('/'), core_version);
+    let base = url.trim_end_matches('/');
+    let sep = if base.contains('?') { "&" } else { "?" };
+    let fetch_url = format!("{base}{sep}core_version={core_version}");
     tracing::info!(
         "[SYSTEM-PLUGINS] Fetching system plugin manifest from: {}",
         fetch_url
@@ -146,6 +149,11 @@ async fn deploy_from_manifest(state: &AppState, url: &str) -> Result<(), AlcedoE
                 cfg.version
             );
             skipped += 1;
+            // Still ensure the route mapping exists (idempotent): a fresh DB or
+            // a deleted mapping must not leave the plugin unreachable.
+            if let Some(url) = &cfg.accessable_url {
+                create_route_mapping_for_slug(state, &cfg.slug, url).await;
+            }
             continue;
         }
 
@@ -233,7 +241,7 @@ async fn register_static_plugin(
         .unwrap_or(Value::Array(vec![]));
 
     // 2. Upsert catalog row.
-    let existing = sqlx::query("SELECT id FROM alcedocore.alcedocore_plugins WHERE slug = $1")
+    let existing = sql::query("SELECT id FROM alcedocore.alcedocore_plugins WHERE slug = $1")
         .bind(slug)
         .fetch_optional(pool)
         .await?;
@@ -241,7 +249,7 @@ async fn register_static_plugin(
     let plugin_id: i32 = if let Some(row) = existing {
         use sqlx::Row;
         let id: i32 = row.try_get("id")?;
-        sqlx::query(
+        sql::query(
             "UPDATE alcedocore.alcedocore_plugins SET \
              plugin_type = 'static', \
              system_plugin = TRUE, \
@@ -263,7 +271,7 @@ async fn register_static_plugin(
         .await?;
         id
     } else {
-        sqlx::query_scalar(
+        sql::query_scalar(
             "INSERT INTO alcedocore.alcedocore_plugins \
              (slug, plugin_type, system_plugin, registry_id, image, description, endpoints, requested_scopes) \
              VALUES ($1, 'static', TRUE, $2, $3, $4, $5, $6) \
@@ -280,7 +288,7 @@ async fn register_static_plugin(
     };
 
     // 3. Upsert global install (app_version_id = NULL).
-    let existing_install = sqlx::query(
+    let existing_install = sql::query(
         "SELECT id FROM alcedocore.alcedocore_plugins_installs \
          WHERE plugin_id = $1 AND app_version_id IS NULL",
     )
@@ -291,7 +299,7 @@ async fn register_static_plugin(
     let install_id: i64 = if let Some(row) = existing_install {
         use sqlx::Row;
         let id: i32 = row.try_get("id")?;
-        sqlx::query(
+        sql::query(
             "UPDATE alcedocore.alcedocore_plugins_installs SET \
              plugin_version = $2, \
              enabled = TRUE, \
@@ -306,7 +314,7 @@ async fn register_static_plugin(
         .await?;
         id as i64
     } else {
-        let id: i32 = sqlx::query_scalar(
+        let id: i32 = sql::query_scalar(
             "INSERT INTO alcedocore.alcedocore_plugins_installs \
              (plugin_id, app_version_id, plugin_version, enabled, granted_scopes) \
              VALUES ($1, NULL, $2, TRUE, $3) \
@@ -358,8 +366,15 @@ async fn register_static_plugin(
 
     // 6. Create route mapping from accessable_url (idempotent).
     if let Some(url) = &cfg.accessable_url {
-        let path_prefix = normalize_path_prefix(url);
-        let existing_mapping = sqlx::query(
+        let Some(path_prefix) = normalize_path_prefix(url) else {
+            tracing::warn!(
+                "[SYSTEM-PLUGINS] Ignoring root accessable_url '{}' for '{}' (would be a catch-all)",
+                url,
+                cfg.slug
+            );
+            return Ok(());
+        };
+        let existing_mapping = sql::query(
             "SELECT id FROM alcedocore.alcedocore_route_mappings \
              WHERE domain IS NULL AND path_prefix = $1",
         )
@@ -445,9 +460,14 @@ async fn deploy_dynamic_plugin(
 /// Create a route mapping for a dynamic plugin by looking up its global install.
 async fn create_route_mapping_for_slug(state: &AppState, slug: &str, url: &str) {
     let pool = &*state.database_pool;
-    let path_prefix = normalize_path_prefix(url);
+    let Some(path_prefix) = normalize_path_prefix(url) else {
+        tracing::warn!(
+            "[SYSTEM-PLUGINS] Ignoring root accessable_url '{url}' for '{slug}' (would be a catch-all)"
+        );
+        return;
+    };
 
-    let existing_mapping = sqlx::query(
+    let existing_mapping = sql::query(
         "SELECT id FROM alcedocore.alcedocore_route_mappings \
          WHERE domain IS NULL AND path_prefix = $1",
     )
@@ -460,7 +480,7 @@ async fn create_route_mapping_for_slug(state: &AppState, slug: &str, url: &str) 
     }
 
     // Find the global install for this slug.
-    let install = sqlx::query(
+    let install = sql::query(
         "SELECT i.id FROM alcedocore.alcedocore_plugins_installs i \
          JOIN alcedocore.alcedocore_plugins p ON p.id = i.plugin_id \
          WHERE p.slug = $1 AND i.app_version_id IS NULL",
@@ -515,21 +535,30 @@ async fn create_route_mapping_for_slug(state: &AppState, slug: &str, url: &str) 
 // --- helpers -------------------------------------------------------------
 
 /// Normalize a path prefix: ensure leading slash, strip trailing slash.
-fn normalize_path_prefix(url: &str) -> String {
+/// Returns `None` for the root prefix (`/` or empty) — a catch-all mapping
+/// would hijack every unmatched route.
+fn normalize_path_prefix(url: &str) -> Option<String> {
     let trimmed = url.trim();
+    if trimmed.is_empty() || trimmed == "/" {
+        return None;
+    }
     let with_slash = if trimmed.starts_with('/') {
         trimmed.to_string()
     } else {
         format!("/{}", trimmed)
     };
-    with_slash.trim_end_matches('/').to_string()
+    let normalized = with_slash.trim_end_matches('/').to_string();
+    if normalized.is_empty() || normalized == "/" {
+        return None;
+    }
+    Some(normalized)
 }
 
 /// Check if a system plugin is already deployed globally at the given version
 /// with an active version record.
 async fn check_already_deployed(state: &AppState, slug: &str, version: &str) -> bool {
     let pool = &*state.database_pool;
-    let row = sqlx::query(
+    let row = sql::query(
         "SELECT 1 \
          FROM alcedocore.alcedocore_plugins p \
          JOIN alcedocore.alcedocore_plugins_installs i ON i.plugin_id = p.id \
@@ -592,9 +621,12 @@ mod tests {
 
     #[test]
     fn normalize_path_prefix_adds_leading_slash() {
-        assert_eq!(normalize_path_prefix("admin"), "/admin");
-        assert_eq!(normalize_path_prefix("/admin"), "/admin");
-        assert_eq!(normalize_path_prefix("/admin/"), "/admin");
-        assert_eq!(normalize_path_prefix("admin/"), "/admin");
+        assert_eq!(normalize_path_prefix("admin"), Some("/admin".to_string()));
+        assert_eq!(normalize_path_prefix("/admin"), Some("/admin".to_string()));
+        assert_eq!(normalize_path_prefix("/admin/"), Some("/admin".to_string()));
+        assert_eq!(normalize_path_prefix("admin/"), Some("/admin".to_string()));
+        // Root prefixes are rejected (a catch-all mapping would hijack routes).
+        assert_eq!(normalize_path_prefix("/"), None);
+        assert_eq!(normalize_path_prefix(""), None);
     }
 }

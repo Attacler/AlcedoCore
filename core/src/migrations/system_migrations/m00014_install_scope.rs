@@ -1,3 +1,4 @@
+use crate::utils::sql;
 use sqlx::{PgConnection, Postgres};
 use sqlx_migrator::error::Error;
 use sqlx_migrator::migration::Migration;
@@ -19,7 +20,7 @@ pub(crate) struct M0014Operation;
 impl Operation<Postgres> for M0014Operation {
     async fn up(&self, connection: &mut PgConnection) -> Result<(), Error> {
         // Make app_version_id nullable.
-        sqlx::query(
+        sql::query(
             "ALTER TABLE alcedocore.alcedocore_plugins_installs \
              ALTER COLUMN app_version_id DROP NOT NULL;",
         )
@@ -27,14 +28,14 @@ impl Operation<Postgres> for M0014Operation {
         .await?;
 
         // Drop the old unique index (covers both app and would-be global rows).
-        sqlx::query(
+        sql::query(
             "DROP INDEX IF EXISTS alcedocore.uq_alcedocore_plugins_installs;",
         )
         .execute(&mut *connection)
         .await?;
 
         // App-scoped: one install per plugin per app×version.
-        sqlx::query(
+        sql::query(
             "CREATE UNIQUE INDEX IF NOT EXISTS uq_alcedocore_plugins_installs_app \
              ON alcedocore.alcedocore_plugins_installs(plugin_id, app_version_id) \
              WHERE app_version_id IS NOT NULL;",
@@ -43,7 +44,7 @@ impl Operation<Postgres> for M0014Operation {
         .await?;
 
         // Global: one install per plugin with no app binding.
-        sqlx::query(
+        sql::query(
             "CREATE UNIQUE INDEX IF NOT EXISTS uq_alcedocore_plugins_installs_global \
              ON alcedocore.alcedocore_plugins_installs(plugin_id) \
              WHERE app_version_id IS NULL;",
@@ -55,23 +56,23 @@ impl Operation<Postgres> for M0014Operation {
     }
 
     async fn down(&self, connection: &mut PgConnection) -> Result<(), Error> {
-        sqlx::query(
+        sql::query(
             "DROP INDEX IF EXISTS alcedocore.uq_alcedocore_plugins_installs_global;",
         )
         .execute(&mut *connection)
         .await?;
-        sqlx::query(
+        sql::query(
             "DROP INDEX IF EXISTS alcedocore.uq_alcedocore_plugins_installs_app;",
         )
         .execute(&mut *connection)
         .await?;
-        sqlx::query(
+        sql::query(
             "CREATE UNIQUE INDEX IF NOT EXISTS uq_alcedocore_plugins_installs \
              ON alcedocore.alcedocore_plugins_installs(plugin_id, app_version_id);",
         )
         .execute(&mut *connection)
         .await?;
-        sqlx::query(
+        sql::query(
             "ALTER TABLE alcedocore.alcedocore_plugins_installs \
              ALTER COLUMN app_version_id SET NOT NULL;",
         )

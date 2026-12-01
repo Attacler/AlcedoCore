@@ -1,3 +1,4 @@
+use crate::utils::sql;
 use serde_json::Value;
 
 use crate::{
@@ -36,10 +37,21 @@ impl RegistriesService<'_> {
         let collection = COLLECTION.to_string();
 
         let schema = context.schema_name();
-        sqlx::query(&format!(
-            "INSERT INTO {schema}.alcedocore_registries (id, name, url, auth_type) \
-             VALUES (0, '{SYSTEM_REGISTRY_NAME}', '', 'none') ON CONFLICT (id) DO NOTHING"
+        // The system registry (id 0) is the pass-through default for bare image
+        // refs. By default it has an empty URL, so the daemon resolves those
+        // against Docker Hub. `SYSTEM_REGISTRY_URL` / `SYSTEM_REGISTRY_PULL_URL`
+        // let a deployment point it at its own registry (e.g. the compose-local
+        // one) instead; the row is upserted so a changed env value takes effect
+        // on restart.
+        let system_url = std::env::var("SYSTEM_REGISTRY_URL").unwrap_or_default();
+        let system_pull_url = std::env::var("SYSTEM_REGISTRY_PULL_URL").unwrap_or_default();
+        sql::query(&format!(
+            "INSERT INTO {schema}.alcedocore_registries (id, name, url, pull_url, auth_type) \
+             VALUES (0, '{SYSTEM_REGISTRY_NAME}', $1, $2, 'none') \
+             ON CONFLICT (id) DO UPDATE SET url = EXCLUDED.url, pull_url = EXCLUDED.pull_url"
         ))
+        .bind(&system_url)
+        .bind(&system_pull_url)
         .execute(self.app_state.database_pool.as_ref())
         .await?;
 

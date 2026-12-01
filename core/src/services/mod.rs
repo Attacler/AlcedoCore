@@ -12,6 +12,7 @@ pub mod docker_platform;
 pub mod encryption;
 pub mod errors;
 pub mod event_forwarder;
+pub mod event_queue;
 pub mod files;
 pub mod hooks;
 pub mod items;

@@ -44,11 +44,7 @@ impl AliasContext {}
 /// These are already handled by explicit routes, so they never reach the
 /// fallback — but we keep the check as a safety net.
 fn is_excluded(path: &str) -> bool {
-    path == "/health"
-        || path.starts_with("/api/")
-        || path == "/api"
-        || path.starts_with("/p/")
-        || path == "/p"
+    path == "/health" || path.starts_with("/p/") || path == "/p"
 }
 
 /// Fallback handler that checks for route alias matches and re-dispatches
@@ -170,8 +166,8 @@ mod tests {
 
     #[test]
     fn excluded_paths_are_not_rewritten() {
-        assert!(is_excluded("/api/items"));
-        assert!(is_excluded("/api"));
+        assert!(!is_excluded("/api/items"));
+        assert!(!is_excluded("/api"));
         assert!(is_excluded("/health"));
         assert!(is_excluded("/p/42"));
         assert!(is_excluded("/p/42/api/items"));
@@ -259,33 +255,45 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn fallback_skips_api_paths() {
+    async fn fallback_rewrites_api_prefixed_alias() {
         let state = crate::utils::test_utils::get_app_state().await;
 
-        // Seed a path-only mapping that would match /api if not excluded.
         {
             let mut guard = state.route_map.write().await;
             guard.map = RouteMap::from_mappings(vec![RouteMapping {
                 id: 1,
                 domain: None,
-                path_prefix: Some("/api".to_string()),
+                path_prefix: Some("/api/mcp".to_string()),
                 install_id: 42,
             }]);
             guard.version = 1;
             guard.last_check = Some(std::time::Instant::now());
         }
 
-        let proxy_router: Router = Router::new().with_state(state.clone());
+        let proxy_router: Router = Router::new()
+            .route(
+                "/p/{install_id}/{*path}",
+                axum::routing::get(
+                    |axum::extract::Path((id, path)): axum::extract::Path<(i64, String)>| async move {
+                        format!("proxied to {}/{}", id, path)
+                    },
+                ),
+            )
+            .with_state(state.clone());
         let handler = route_alias_fallback(state.clone(), proxy_router);
 
         let req = axum::http::Request::builder()
             .method(Method::GET)
-            .uri("/api/items")
+            .uri("/api/mcp")
             .header("host", "any.host.com")
             .body(Body::empty())
             .unwrap();
 
         let resp = handler(req).await;
-        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(&body[..], b"proxied to 42/");
     }
 }

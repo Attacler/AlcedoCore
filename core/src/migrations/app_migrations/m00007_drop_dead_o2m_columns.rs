@@ -1,3 +1,4 @@
+use crate::utils::sql;
 use sqlx::{PgConnection, Postgres, Row};
 use sqlx_migrator::error::Error;
 use sqlx_migrator::migration::Migration;
@@ -15,7 +16,7 @@ impl Operation<Postgres> for M0007Operation {
     async fn up(&self, connection: &mut PgConnection) -> Result<(), Error> {
         let schema = quote(&self.app_context.schema_name());
 
-        let rows = sqlx::query(&format!(
+        let rows = sql::query(&format!(
             "SELECT c.\"table\" AS source_table, f.api_name AS field_name, \
                     f.options->>'related_collection' AS related_collection, \
                     f.options->>'related_app' AS related_app \
@@ -39,7 +40,7 @@ impl Operation<Postgres> for M0007Operation {
             };
             let child_schema = related_app_schema(&self.app_context, &related_app);
 
-            let exists: Option<i32> = sqlx::query_scalar(
+            let exists: Option<i32> = sql::query_scalar(
                 "SELECT 1 FROM information_schema.tables \
                  WHERE table_schema = $1 AND table_name = $2",
             )
@@ -58,7 +59,7 @@ impl Operation<Postgres> for M0007Operation {
                 quote(&related),
                 quote(&column)
             );
-            sqlx::query(&sql).execute(&mut *connection).await?;
+            sql::query(&sql).execute(&mut *connection).await?;
         }
 
         Ok(())

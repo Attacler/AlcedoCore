@@ -1,3 +1,4 @@
+use crate::utils::sql;
 use sqlx::{PgConnection, Postgres};
 use sqlx_migrator::error::Error;
 use sqlx_migrator::migration::Migration;
@@ -18,12 +19,12 @@ impl Operation<Postgres> for M0010Operation {
     async fn up(&self, connection: &mut PgConnection) -> Result<(), Error> {
         let schema = quote(&self.app_context.schema_name());
 
-        sqlx::query(&format!(
+        sql::query(&format!(
             r#"ALTER TABLE {schema}."alcedocore_user_roles" DROP CONSTRAINT IF EXISTS "alcedocore_user_roles_user_id_alcedocore_users_id";"#
         ))
         .execute(&mut *connection)
         .await?;
-        sqlx::query(&format!(
+        sql::query(&format!(
             r#"ALTER TABLE {schema}."alcedocore_user_roles" ADD CONSTRAINT "alcedocore_user_roles_user_id_alcedocore_users_id" FOREIGN KEY ("user_id") REFERENCES "alcedocore"."alcedocore_users" ("id") ON DELETE CASCADE;"#
         ))
         .execute(&mut *connection)
@@ -34,7 +35,7 @@ impl Operation<Postgres> for M0010Operation {
 
     async fn down(&self, connection: &mut PgConnection) -> Result<(), Error> {
         let schema = quote(&self.app_context.schema_name());
-        sqlx::query(&format!(
+        sql::query(&format!(
             r#"ALTER TABLE {schema}."alcedocore_user_roles" DROP CONSTRAINT IF EXISTS "alcedocore_user_roles_user_id_alcedocore_users_id";"#
         ))
         .execute(&mut *connection)

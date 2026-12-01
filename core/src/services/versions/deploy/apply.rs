@@ -2,6 +2,7 @@
 //! (`apply_selected_edits`) and the per-app write orchestration (`write_app`:
 //! selected vs wholesale overwrite vs new-app clone).
 
+use crate::utils::sql;
 use std::collections::{HashMap, HashSet};
 
 use serde_json::{Value, json};
@@ -81,7 +82,7 @@ pub(crate) async fn apply_selected_edits(
         };
 
         if edit.action.ends_with("_deleted") {
-            sqlx::query(&format!(
+            sql::query(&format!(
                 "DELETE FROM {} WHERE {}::text = $1",
                 qtable(target_schema, &target),
                 qident(&pk),
@@ -95,7 +96,7 @@ pub(crate) async fn apply_selected_edits(
             if edit.action == "collection_created" {
                 if let Some(name) = &edit.meta_name {
                     if !table_exists(&mut *tx, target_schema, name).await? {
-                        sqlx::query(&format!(
+                        sql::query(&format!(
                             "CREATE TABLE {} (LIKE {} INCLUDING ALL)",
                             qtable(target_schema, name),
                             qtable(source_schema, name),
@@ -112,7 +113,7 @@ pub(crate) async fn apply_selected_edits(
                 .map(|c| format!("{} = EXCLUDED.{}", qident(c), qident(c)))
                 .collect::<Vec<_>>()
                 .join(", ");
-            sqlx::query(&format!(
+            sql::query(&format!(
                 "INSERT INTO {target} OVERRIDING SYSTEM VALUE \
                  SELECT * FROM {source} WHERE {pk}::text = $1 \
                  ON CONFLICT ({pk}) DO UPDATE SET {set_clause}",
@@ -151,7 +152,7 @@ pub(crate) async fn apply_selected_edits(
         else {
             continue;
         };
-        let table: Option<(String,)> = sqlx::query_as(&format!(
+        let table: Option<(String,)> = sql::query_as(&format!(
             "SELECT {} FROM {} WHERE id = $1",
             qident("table"),
             qtable(source_schema, "alcedocore_collections"),

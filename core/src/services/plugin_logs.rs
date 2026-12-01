@@ -1,3 +1,4 @@
+use crate::utils::sql;
 use std::time::Instant;
 
 use sea_query::{Alias, Condition, Expr, Order, PostgresQueryBuilder};
@@ -42,7 +43,7 @@ fn system_section(settings: &Value) -> &Value {
 /// Logs are app-scoped: each install's rows live in its app-version schema,
 /// so pruning iterates over installs and targets the matching schema.
 pub async fn prune_plugin_logs(state: &AppState) {
-    let rows = match sqlx::query(
+    let rows = match sql::query(
         "SELECT i.id, i.settings, i.app_version_id, p.slug, \
          av.app_id, av.version_id, \
          a.api_name AS app_api_name, v.version_name \
@@ -85,7 +86,7 @@ pub async fn prune_plugin_logs(state: &AppState) {
         let schema = format!("{}010{}", slugify(&app_api_name), slugify(&version_name));
         let schema_q = quote(&schema);
 
-        let request_result = sqlx::query(&format!(
+        let request_result = sql::query(&format!(
             "DELETE FROM {schema_q}.plugin_request_logs \
              WHERE install_id = $1 AND created_at < NOW() - make_interval(days => $2)",
         ))
@@ -93,7 +94,7 @@ pub async fn prune_plugin_logs(state: &AppState) {
         .bind(days as i32)
         .execute(&*state.database_pool)
         .await;
-        let host_result = sqlx::query(&format!(
+        let host_result = sql::query(&format!(
             "DELETE FROM {schema_q}.plugin_host_calls \
              WHERE plugin_slug = $1 AND created_at < NOW() - make_interval(days => $2)",
         ))
@@ -154,7 +155,7 @@ pub fn log_plugin_request(
     );
     let duration_ms = started.elapsed().as_millis() as i32;
     tokio::spawn(async move {
-        if let Err(e) = sqlx::query(&format!(
+        if let Err(e) = sql::query(&format!(
             "INSERT INTO {schema_q}.plugin_request_logs \
              (request_id, install_id, plugin_slug, method, path, status_code, duration_ms) \
              VALUES ($1, $2, $3, $4, $5, $6, $7)",
@@ -195,7 +196,7 @@ pub fn log_host_call(
     );
     let duration_ms = started.elapsed().as_millis() as i32;
     tokio::spawn(async move {
-        if let Err(e) = sqlx::query(&format!(
+        if let Err(e) = sql::query(&format!(
             "INSERT INTO {schema_q}.plugin_host_calls \
              (parent_request_id, plugin_slug, action_type, args_summary, result_summary, duration_ms) \
              VALUES ($1, $2, $3, $4, $5, $6)",
@@ -282,7 +283,7 @@ pub async fn list_request_logs(
         .limit(limit as u64);
     let sql = stmt.to_string(PostgresQueryBuilder);
 
-    let rows = sqlx::query(&sql).fetch_all(pool).await?;
+    let rows = sql::query(&sql).fetch_all(pool).await?;
     let next_cursor = if rows.len() as i64 == limit {
         rows.last()
             .and_then(|row| row.try_get::<i64, _>("id").ok())
@@ -303,7 +304,7 @@ pub async fn request_log_detail(
 ) -> Result<Option<Value>, AlcedoError> {
     let schema_q = quote(schema);
 
-    let row = sqlx::query(&format!(
+    let row = sql::query(&format!(
         "SELECT id, request_id, plugin_slug, method, path, status_code, duration_ms, created_at \
          FROM {schema_q}.plugin_request_logs \
          WHERE request_id = $1 AND plugin_slug = $2",
@@ -317,7 +318,7 @@ pub async fn request_log_detail(
         return Ok(None);
     };
 
-    let host_rows = sqlx::query(&format!(
+    let host_rows = sql::query(&format!(
         "SELECT action_type, args_summary, result_summary, duration_ms, created_at \
          FROM {schema_q}.plugin_host_calls \
          WHERE parent_request_id = $1 ORDER BY id ASC",

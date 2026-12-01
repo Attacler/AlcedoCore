@@ -9,6 +9,7 @@
 
 pub mod matcher;
 
+use crate::utils::sql;
 use serde_json::Value;
 use sqlx::Row;
 
@@ -190,7 +191,7 @@ impl<'a> RouteMappingsService<'a> {
     }
 
     async fn require_install(&self, install_id: i64) -> Result<(), AlcedoError> {
-        let row: Option<(i32, bool)> = sqlx::query_as(
+        let row: Option<(i32, bool)> = sql::query_as(
             "SELECT id, enabled FROM alcedocore.alcedocore_plugins_installs WHERE id = $1::int4",
         )
         .bind(install_id as i32)
@@ -224,7 +225,7 @@ impl<'a> RouteMappingsService<'a> {
         }
         sql.push_str(" LIMIT 1");
 
-        let mut query = sqlx::query(&sql).bind(domain).bind(path_prefix);
+        let mut query = sql::query(&sql).bind(domain).bind(path_prefix);
         if let Some(id) = exclude_id {
             query = query.bind(id);
         }
@@ -286,7 +287,7 @@ impl<'a> RouteMappingsService<'a> {
         }
         let ids_i32: Vec<i32> = install_ids.iter().map(|&id| id as i32).collect();
 
-        let rows = sqlx::query(
+        let rows = sql::query(
             "SELECT i.id, p.slug, a.api_name, v.version_name \
              FROM alcedocore.alcedocore_plugins_installs i \
              JOIN alcedocore.alcedocore_plugins p ON p.id = i.plugin_id \

@@ -1,3 +1,4 @@
+use crate::utils::sql;
 use sea_query::Expr;
 use sqlx::{PgConnection, Postgres};
 use sqlx_migrator::error::Error;
@@ -124,7 +125,7 @@ impl Operation<Postgres> for M0020Operation {
                 "created_at DESC",
             ),
         ] {
-            sqlx::query(&format!(
+            sql::query(&format!(
                 r#"CREATE INDEX IF NOT EXISTS "{name}" ON {schema}."{table}" ({cols});"#
             ))
             .execute(&mut *connection)
@@ -137,7 +138,7 @@ impl Operation<Postgres> for M0020Operation {
     async fn down(&self, connection: &mut PgConnection) -> Result<(), Error> {
         let schema = quote(&self.app_context.schema_name());
         for table in ["plugin_host_calls", "plugin_request_logs"] {
-            sqlx::query(&format!(
+            sql::query(&format!(
                 r#"DROP TABLE IF EXISTS {schema}."{table}" CASCADE;"#
             ))
             .execute(&mut *connection)

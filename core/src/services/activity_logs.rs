@@ -15,6 +15,7 @@
 //! collection whose name starts with `alcedocore_` is a *system*
 //! collection and is logged as an app system row, never a collection row.
 
+use crate::utils::sql;
 use sea_query::{Alias, Expr, PostgresQueryBuilder, Query, SimpleExpr, Value as SeaValue};
 use serde_json::Value;
 use sqlx::{Postgres, Transaction};
@@ -119,7 +120,7 @@ pub async fn record(
             .to_string(PostgresQueryBuilder)
     };
 
-    let query = sqlx::query(&sql);
+    let query = sql::query(&sql);
     match tx {
         Some(tx) => query.execute(&mut **tx).await?,
         None => query.execute(&*state.database_pool).await?,

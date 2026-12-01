@@ -1,3 +1,4 @@
+use crate::utils::sql;
 use sea_query::Expr;
 use sqlx::{PgConnection, Postgres};
 use sqlx_migrator::error::Error;
@@ -44,7 +45,7 @@ impl Operation<Postgres> for M0015Operation {
 
     async fn down(&self, connection: &mut PgConnection) -> Result<(), Error> {
         let schema = quote(&self.app_context.schema_name());
-        sqlx::query(&format!(
+        sql::query(&format!(
             r#"DROP TABLE IF EXISTS {schema}."alcedocore_app_settings" CASCADE;"#
         ))
         .execute(&mut *connection)

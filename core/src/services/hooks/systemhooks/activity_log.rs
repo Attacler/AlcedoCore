@@ -1,3 +1,4 @@
+use crate::utils::sql;
 use std::sync::Arc;
 
 use serde_json::{Map, Value};
@@ -173,7 +174,7 @@ mod tests {
     }
 
     async fn schema_seeded(state: &crate::AppState) -> bool {
-        sqlx::query_scalar(
+        sql::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM information_schema.tables \
              WHERE table_schema = $1 AND table_name = 'cases')",
         )
@@ -187,7 +188,7 @@ mod tests {
     async fn wait_for(state: &crate::AppState, mut make_sql: impl FnMut() -> String) -> bool {
         for _ in 0..100 {
             let sql = make_sql();
-            let found: bool = sqlx::query_scalar(&sql)
+            let found: bool = sql::query_scalar(&sql)
                 .fetch_one(&*state.database_pool)
                 .await
                 .unwrap_or(false);
@@ -348,7 +349,7 @@ mod tests {
         );
 
         // the credential field must be redacted from the audit metadata
-        let leaked: Option<String> = sqlx::query_scalar(&format!(
+        let leaked: Option<String> = sql::query_scalar(&format!(
             "SELECT metadata->>'password_hash' FROM alcedocore.alcedocore_system_logs \
              WHERE target = 'alcedocore_users' AND metadata->>'email' = '{email}'"
         ))
@@ -358,35 +359,35 @@ mod tests {
         assert!(leaked.is_none(), "password_hash must be redacted from logs");
 
         // cleanup
-        sqlx::query(&format!(
+        sql::query(&format!(
             "DELETE FROM \"{SCHEMA}\".alcedocore_collection_logs \
              WHERE collection_name = 'cases' AND item_id::text LIKE '%{id_str}%'"
         ))
         .execute(&*state.database_pool)
         .await
         .unwrap();
-        sqlx::query(&format!(
+        sql::query(&format!(
             "DELETE FROM \"{SCHEMA}\".alcedocore_system_logs \
              WHERE target = 'alcedocore_roles' AND metadata->>'name' = '{role_name}'"
         ))
         .execute(&*state.database_pool)
         .await
         .unwrap();
-        sqlx::query(&format!(
+        sql::query(&format!(
             "DELETE FROM alcedocore.alcedocore_system_logs \
              WHERE target = 'alcedocore_users' AND metadata->>'email' = '{email}'"
         ))
         .execute(&*state.database_pool)
         .await
         .unwrap();
-        sqlx::query(&format!(
+        sql::query(&format!(
             "DELETE FROM \"{SCHEMA}\".alcedocore_roles WHERE id = $1"
         ))
         .bind(role_id)
         .execute(&*state.database_pool)
         .await
         .unwrap();
-        sqlx::query("DELETE FROM alcedocore.alcedocore_users WHERE id = $1")
+        sql::query("DELETE FROM alcedocore.alcedocore_users WHERE id = $1")
             .bind(user_id)
             .execute(&*state.database_pool)
             .await

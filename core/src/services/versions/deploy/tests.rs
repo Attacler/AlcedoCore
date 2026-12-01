@@ -1,3 +1,4 @@
+use crate::utils::sql;
     use super::*;
     use crate::{
         item_map,
@@ -11,7 +12,7 @@
         },
         utils::test_utils::get_app_state,
     };
-    use sqlx_migrator::{Info, Migrate};
+    use sqlx_migrator::Dialect;
     use uuid::Uuid;
 
     use crate::AppState;
@@ -39,7 +40,7 @@
     }
 
     async fn scalar_i64(state: &AppState, sql: &str) -> i64 {
-        sqlx::query_scalar(sql)
+        sql::query_scalar(sql)
             .fetch_one(&*state.database_pool)
             .await
             .unwrap()
@@ -57,17 +58,16 @@
             request_id: None,
         };
         let schema = ctx.schema_name();
-        sqlx::query(&format!("CREATE SCHEMA IF NOT EXISTS {schema}"))
+        sql::query(&format!("CREATE SCHEMA IF NOT EXISTS {schema}"))
             .execute(pool)
             .await
             .unwrap();
-        sqlx::query(&format!("REVOKE ALL ON SCHEMA {schema} FROM PUBLIC"))
+        sql::query(&format!("REVOKE ALL ON SCHEMA {schema} FROM PUBLIC"))
             .execute(pool)
             .await
             .unwrap();
-        let mut migrator = sqlx_migrator::Migrator::default()
-            .set_schema(schema)
-            .unwrap();
+        let mut migrator =
+            sqlx_migrator::Migrator::new(Dialect::postgres_with(None, Some(schema.as_str())).unwrap());
         migrator.add_migrations(app_migrations::migrations(ctx)).unwrap();
         let mut conn = pool.acquire().await.unwrap();
         migrator
@@ -81,7 +81,7 @@
     async fn ensure_app(state: &AppState, app: &str) -> i32 {
         let pool = &*state.database_pool;
         let existing: Option<(i32,)> =
-            sqlx::query_as("SELECT id FROM alcedocore.alcedocore_apps WHERE api_name = $1")
+            sql::query_as("SELECT id FROM alcedocore.alcedocore_apps WHERE api_name = $1")
                 .bind(app)
                 .fetch_optional(pool)
                 .await
@@ -108,7 +108,7 @@
             .await
             .unwrap()
             .unwrap();
-        let linked: (i64,) = sqlx::query_as(
+        let linked: (i64,) = sql::query_as(
             "SELECT COUNT(*) FROM alcedocore.alcedocore_apps_versions av \
              JOIN alcedocore.alcedocore_versions v ON v.id = av.version_id \
              WHERE av.app_id = $1 AND v.version_name = 'production'",
@@ -127,7 +127,7 @@
         SchemaService::refresh_schema_and_meta(state).await.unwrap();
 
         let schema = format!("{}010production", app);
-        let has: (i64,) = sqlx::query_as(&format!(
+        let has: (i64,) = sql::query_as(&format!(
             "SELECT COUNT(*) FROM \"{schema}\".alcedocore_collections WHERE \"table\" = 'notes'"
         ))
         .fetch_one(pool)
@@ -175,7 +175,7 @@
             .unwrap();
         let pool = &*state.database_pool;
         let (api_name,): (String,) =
-            sqlx::query_as("SELECT api_name FROM alcedocore.alcedocore_apps WHERE id = $1")
+            sql::query_as("SELECT api_name FROM alcedocore.alcedocore_apps WHERE id = $1")
                 .bind(keep_app_id)
                 .fetch_one(pool)
                 .await
@@ -215,14 +215,14 @@
 
     async fn cleanup_app(state: &AppState, app: &str) {
         let pool = &*state.database_pool;
-        let _ = sqlx::query(
+        let _ = sql::query(
             "DELETE FROM alcedocore.alcedocore_apps_versions WHERE app_id IN \
              (SELECT id FROM alcedocore.alcedocore_apps WHERE api_name = $1)",
         )
         .bind(app)
         .execute(pool)
         .await;
-        let _ = sqlx::query("DELETE FROM alcedocore.alcedocore_apps WHERE api_name = $1")
+        let _ = sql::query("DELETE FROM alcedocore.alcedocore_apps WHERE api_name = $1")
             .bind(app)
             .execute(pool)
             .await;
@@ -249,7 +249,7 @@
     /// Inserts a system-log row into a schema and returns its id (the test app
     /// state's log channel is not drained, so log rows are inserted directly).
     async fn insert_sys_log(state: &AppState, schema: &str, action: &str, target: &str, metadata: Value) -> i64 {
-        sqlx::query_scalar(&format!(
+        sql::query_scalar(&format!(
             "INSERT INTO {}.alcedocore_system_logs (action, target, metadata) \
              VALUES ($1, $2, $3) RETURNING id",
             qident(schema)
@@ -272,7 +272,7 @@
         let prod_schema = format!("{}010production", app);
 
         // Production-only permission and log rows that must NOT be copied.
-        sqlx::query(&format!(
+        sql::query(&format!(
             "INSERT INTO \"{prod_schema}\".alcedocore_roles (id, name, description, is_system) \
              VALUES ($1, 'clone-test-role', '', false)"
         ))
@@ -280,7 +280,7 @@
         .execute(pool)
         .await
         .unwrap();
-        sqlx::query(&format!(
+        sql::query(&format!(
             "INSERT INTO \"{prod_schema}\".alcedocore_system_logs (action, target, metadata) \
              VALUES ('setting_changed', 'alcedocore_app_settings', '{{}}')"
         ))
@@ -301,7 +301,7 @@
         assert_eq!(ver_collections, prod_collections);
         // Copied collection rows are re-pointed at the target schema, so the
         // meta cache can resolve them there.
-        let wrong_app_version: i64 = sqlx::query_scalar(&format!(
+        let wrong_app_version: i64 = sql::query_scalar(&format!(
             "SELECT COUNT(*) FROM \"{ver_schema}\".alcedocore_collections \
              WHERE app_name <> $1 OR app_version <> $2"
         ))
@@ -349,7 +349,7 @@
         assert_eq!(ver_coll_logs, 0);
 
         // User tables are structure-only: the table exists but holds no rows.
-        let notes_exists: (bool,) = sqlx::query_as("SELECT to_regclass($1) IS NOT NULL")
+        let notes_exists: (bool,) = sql::query_as("SELECT to_regclass($1) IS NOT NULL")
             .bind(format!("{}.notes", ver_schema))
             .fetch_one(pool)
             .await
@@ -373,7 +373,7 @@
         let prod_schema = format!("{}010production", app);
 
         // A production permission row that must survive the deploy untouched.
-        sqlx::query(&format!(
+        sql::query(&format!(
             "INSERT INTO \"{prod_schema}\".alcedocore_roles (id, name, description, is_system) \
              VALUES ($1, 'happy-role', '', false)"
         ))
@@ -398,13 +398,13 @@
             .await
             .unwrap();
         // The edit is enumerated from the version's logs.
-        let notes_id: i32 = sqlx::query_scalar(&format!(
+        let notes_id: i32 = sql::query_scalar(&format!(
             "SELECT id FROM \"{ver_schema}\".alcedocore_collections WHERE \"table\" = 'notes'"
         ))
         .fetch_one(pool)
         .await
         .unwrap();
-        sqlx::query(&format!(
+        sql::query(&format!(
             "INSERT INTO \"{ver_schema}\".alcedocore_system_logs (action, target, metadata) \
              VALUES ('collection_updated', 'alcedocore_collections', $1)"
         ))
@@ -414,7 +414,7 @@
         .unwrap();
 
         // A plugin installed on the version's app-version + a route mapping.
-        let version_av_id: i32 = sqlx::query_scalar(
+        let version_av_id: i32 = sql::query_scalar(
             "SELECT id FROM alcedocore.alcedocore_apps_versions WHERE app_id = $1 AND version_id = $2",
         )
         .bind(app_id)
@@ -424,7 +424,7 @@
         .unwrap();
         let slug = format!("deploy-test-{}", &vname[3..]);
         let prefix = format!("/dt{}", &vname[3..]);
-        let plugin_id: i32 = sqlx::query_scalar(
+        let plugin_id: i32 = sql::query_scalar(
             "INSERT INTO alcedocore.alcedocore_plugins (slug, registry_id, plugin_type, image) \
              VALUES ($1, 1, 'dynamic', 'localhost:5000/deploy-test:1.0.0') RETURNING id",
         )
@@ -432,7 +432,7 @@
         .fetch_one(pool)
         .await
         .unwrap();
-        let old_install_id: i32 = sqlx::query_scalar(
+        let old_install_id: i32 = sql::query_scalar(
             "INSERT INTO alcedocore.alcedocore_plugins_installs \
              (plugin_id, app_version_id, plugin_version, enabled) \
              VALUES ($1, $2, '1.0.0', true) RETURNING id",
@@ -442,7 +442,7 @@
         .fetch_one(pool)
         .await
         .unwrap();
-        sqlx::query(
+        sql::query(
             "INSERT INTO alcedocore.alcedocore_route_mappings (domain, path_prefix, install_id) \
              VALUES ('deploy-test.example', $1, $2)",
         )
@@ -464,7 +464,7 @@
         assert!(resp.data.get("backup_version").is_none(), "no backup version is created anymore");
 
         // Metadata was copied to production.
-        let dn: (Option<String>,) = sqlx::query_as(&format!(
+        let dn: (Option<String>,) = sql::query_as(&format!(
             "SELECT name FROM \"{prod_schema}\".alcedocore_collections WHERE \"table\" = 'notes'"
         ))
         .fetch_one(pool)
@@ -474,7 +474,7 @@
 
         // Deployed collection rows are re-pointed at production, so the meta
         // cache resolves them in the production schema.
-        let wrong_app_version: i64 = sqlx::query_scalar(&format!(
+        let wrong_app_version: i64 = sql::query_scalar(&format!(
             "SELECT COUNT(*) FROM \"{prod_schema}\".alcedocore_collections \
              WHERE app_name <> $1 OR app_version <> 'production'"
         ))
@@ -496,7 +496,7 @@
         assert_eq!(prod_coll_logs_after, prod_coll_logs_before);
 
         // version_deployed was logged to the global system log.
-        let logged: (i64,) = sqlx::query_as(
+        let logged: (i64,) = sql::query_as(
             "SELECT COUNT(*) FROM alcedocore.alcedocore_system_logs \
              WHERE action = 'version_deployed' AND target = $1",
         )
@@ -507,7 +507,7 @@
         assert_eq!(logged.0, 1);
 
         // No backup version is created before writing.
-        let backups: (i64,) = sqlx::query_as(
+        let backups: (i64,) = sql::query_as(
             "SELECT COUNT(*) FROM alcedocore.alcedocore_versions WHERE version_name LIKE 'backup_before_deploy_%'",
         )
         .fetch_one(pool)
@@ -518,7 +518,7 @@
         // The plugin install was copied with app_version_id remapped to
         // production's app-version id (new install id), and the route mapping
         // was copied with install_id remapped to the new install id.
-        let prod_av_id: i32 = sqlx::query_scalar(
+        let prod_av_id: i32 = sql::query_scalar(
             "SELECT av.id FROM alcedocore.alcedocore_apps_versions av \
              JOIN alcedocore.alcedocore_versions v ON v.id = av.version_id \
              WHERE av.app_id = $1 AND v.version_name = 'production'",
@@ -527,7 +527,7 @@
         .fetch_one(pool)
         .await
         .unwrap();
-        let new_install: Option<(i32, i32)> = sqlx::query_as(
+        let new_install: Option<(i32, i32)> = sql::query_as(
             "SELECT id, app_version_id FROM alcedocore.alcedocore_plugins_installs \
              WHERE plugin_id = $1 AND app_version_id = $2",
         )
@@ -540,7 +540,7 @@
         assert_ne!(new_install_id, old_install_id);
         // The deploy provisioned the runtime for the new production install:
         // a deployment_id is recorded (Swarm service on docker, id on mock).
-        let (dep_id, pv): (Option<String>, String) = sqlx::query_as(
+        let (dep_id, pv): (Option<String>, String) = sql::query_as(
             "SELECT deployment_id, plugin_version FROM alcedocore.alcedocore_plugins_installs WHERE id = $1",
         )
         .bind(new_install_id)
@@ -552,7 +552,7 @@
             "deploy must provision the plugin runtime (deployment_id) for the new production install"
         );
         assert_eq!(pv, "1.0.0");
-        let rm_install: (i32,) = sqlx::query_as(
+        let rm_install: (i32,) = sql::query_as(
             "SELECT install_id FROM alcedocore.alcedocore_route_mappings WHERE path_prefix = $1",
         )
         .bind(&prefix)
@@ -562,8 +562,8 @@
         assert_eq!(rm_install.0, new_install_id);
 
         // Cleanup.
-        let _ = sqlx::query("DELETE FROM alcedocore.alcedocore_route_mappings WHERE path_prefix = $1").bind(&prefix).execute(pool).await;
-        let _ = sqlx::query("DELETE FROM alcedocore.alcedocore_plugins WHERE slug = $1").bind(&slug).execute(pool).await;
+        let _ = sql::query("DELETE FROM alcedocore.alcedocore_route_mappings WHERE path_prefix = $1").bind(&prefix).execute(pool).await;
+        let _ = sql::query("DELETE FROM alcedocore.alcedocore_plugins WHERE slug = $1").bind(&slug).execute(pool).await;
         cleanup_version(&state, vid, &vname).await;
         cleanup_app(&state, app).await;
     }
@@ -581,7 +581,7 @@
         let pool = &*state.database_pool;
 
         let (vid, vname) = create_isolated_version(&state, app_id).await;
-        let version_av_id: i32 = sqlx::query_scalar(
+        let version_av_id: i32 = sql::query_scalar(
             "SELECT id FROM alcedocore.alcedocore_apps_versions WHERE app_id = $1 AND version_id = $2",
         )
         .bind(app_id)
@@ -590,7 +590,7 @@
         .await
         .unwrap();
         let slug = format!("deploy-plugv-{}", &vname[3..]);
-        let plugin_id: i32 = sqlx::query_scalar(
+        let plugin_id: i32 = sql::query_scalar(
             "INSERT INTO alcedocore.alcedocore_plugins (slug, registry_id, plugin_type, image) \
              VALUES ($1, 1, 'dynamic', 'localhost:5000/deploy-plugv:1.0.0') RETURNING id",
         )
@@ -598,7 +598,7 @@
         .fetch_one(pool)
         .await
         .unwrap();
-        let old_install_id: i32 = sqlx::query_scalar(
+        let old_install_id: i32 = sql::query_scalar(
             "INSERT INTO alcedocore.alcedocore_plugins_installs \
              (plugin_id, app_version_id, plugin_version, enabled) \
              VALUES ($1, $2, '1.0.0', true) RETURNING id",
@@ -609,7 +609,7 @@
         .await
         .unwrap();
 
-        let prod_av_id: i32 = sqlx::query_scalar(
+        let prod_av_id: i32 = sql::query_scalar(
             "SELECT av.id FROM alcedocore.alcedocore_apps_versions av \
              JOIN alcedocore.alcedocore_versions v ON v.id = av.version_id \
              WHERE av.app_id = $1 AND v.version_name = 'production'",
@@ -625,7 +625,7 @@
             .await
             .unwrap();
         assert!(resp.ok, "first deploy should succeed: {}", resp.data);
-        let (inst1, dep1, pv1): (i32, Option<String>, String) = sqlx::query_as(
+        let (inst1, dep1, pv1): (i32, Option<String>, String) = sql::query_as(
             "SELECT id, deployment_id, plugin_version FROM alcedocore.alcedocore_plugins_installs \
              WHERE plugin_id = $1 AND app_version_id = $2",
         )
@@ -639,7 +639,7 @@
         assert_eq!(pv1, "1.0.0");
 
         // Bump the plugin version in the version's install, then re-deploy.
-        sqlx::query(
+        sql::query(
             "UPDATE alcedocore.alcedocore_plugins_installs SET plugin_version = '2.0.0' WHERE id = $1",
         )
         .bind(old_install_id)
@@ -651,7 +651,7 @@
             .await
             .unwrap();
         assert!(resp.ok, "re-deploy should succeed: {}", resp.data);
-        let installs: i64 = sqlx::query_scalar(
+        let installs: i64 = sql::query_scalar(
             "SELECT COUNT(*) FROM alcedocore.alcedocore_plugins_installs \
              WHERE plugin_id = $1 AND app_version_id = $2",
         )
@@ -661,7 +661,7 @@
         .await
         .unwrap();
         assert_eq!(installs, 1, "re-deploy must not duplicate the install");
-        let (dep2, pv2): (Option<String>, String) = sqlx::query_as(
+        let (dep2, pv2): (Option<String>, String) = sql::query_as(
             "SELECT deployment_id, plugin_version FROM alcedocore.alcedocore_plugins_installs WHERE id = $1",
         )
         .bind(inst1)
@@ -671,11 +671,11 @@
         assert_eq!(pv2, "2.0.0", "version bump must update the production install");
         assert!(dep2.is_some(), "re-provisioned install keeps a deployment_id");
 
-        let _ = sqlx::query("DELETE FROM alcedocore.alcedocore_plugins_installs WHERE plugin_id = $1")
+        let _ = sql::query("DELETE FROM alcedocore.alcedocore_plugins_installs WHERE plugin_id = $1")
             .bind(plugin_id)
             .execute(pool)
             .await;
-        let _ = sqlx::query("DELETE FROM alcedocore.alcedocore_plugins WHERE slug = $1")
+        let _ = sql::query("DELETE FROM alcedocore.alcedocore_plugins WHERE slug = $1")
             .bind(&slug)
             .execute(pool)
             .await;
@@ -708,7 +708,7 @@
         .await
         .unwrap();
         SchemaService::refresh_schema_and_meta(&state).await.unwrap();
-        let revnotes_id: i32 = sqlx::query_scalar(&format!(
+        let revnotes_id: i32 = sql::query_scalar(&format!(
             "SELECT id FROM \"{ver_schema}\".alcedocore_collections WHERE \"table\" = 'revnotes'"
         ))
         .fetch_one(pool)
@@ -732,7 +732,7 @@
         assert!(resp.ok, "deploy should succeed: {}", resp.data);
         assert_eq!(resp.data["warning"].as_str().unwrap(), NO_BACKUP_WARNING);
         assert!(resp.data.get("backup_version").is_none());
-        let has: (i64,) = sqlx::query_as(&format!(
+        let has: (i64,) = sql::query_as(&format!(
             "SELECT COUNT(*) FROM information_schema.tables \
              WHERE table_schema = '{prod_schema}' AND table_name = 'revnotes'"
         ))
@@ -751,7 +751,7 @@
             "revert must list the undone edits: {}",
             r.data
         );
-        let has: (i64,) = sqlx::query_as(&format!(
+        let has: (i64,) = sql::query_as(&format!(
             "SELECT COUNT(*) FROM information_schema.tables \
              WHERE table_schema = '{prod_schema}' AND table_name = 'revnotes'"
         ))
@@ -759,7 +759,7 @@
         .await
         .unwrap();
         assert_eq!(has.0, 0, "revert must drop the deployed collection table");
-        let meta: (i64,) = sqlx::query_as(&format!(
+        let meta: (i64,) = sql::query_as(&format!(
             "SELECT COUNT(*) FROM \"{prod_schema}\".alcedocore_collections WHERE \"table\" = 'revnotes'"
         ))
         .fetch_one(pool)
@@ -850,7 +850,7 @@
         let (vid, vname) = create_isolated_version(&state, app_id).await;
         let ver_schema = format!("{}010{}", app, slugify(&vname));
 
-        let notes_id: i32 = sqlx::query_scalar(&format!(
+        let notes_id: i32 = sql::query_scalar(&format!(
             "SELECT id FROM \"{prod_schema}\".alcedocore_collections WHERE \"table\" = 'notes'"
         ))
         .fetch_one(pool)
@@ -858,7 +858,7 @@
         .unwrap();
 
         // Version-side edit: the notes collection was updated in the version.
-        sqlx::query(&format!(
+        sql::query(&format!(
             "INSERT INTO \"{ver_schema}\".alcedocore_system_logs (action, target, metadata) \
              VALUES ('collection_updated', 'alcedocore_collections', $1)"
         ))
@@ -867,7 +867,7 @@
         .await
         .unwrap();
         // Version-side edit: a new collection that does not exist in production.
-        sqlx::query(&format!(
+        sql::query(&format!(
             "INSERT INTO \"{ver_schema}\".alcedocore_system_logs (action, target, metadata) \
              VALUES ('collection_created', 'alcedocore_collections', $1)"
         ))
@@ -876,7 +876,7 @@
         .await
         .unwrap();
         // Production-side change after the clone timestamp: same target+item.
-        sqlx::query(&format!(
+        sql::query(&format!(
             "INSERT INTO \"{prod_schema}\".alcedocore_system_logs (action, target, metadata) \
              VALUES ('collection_updated', 'alcedocore_collections', $1)"
         ))
@@ -911,7 +911,7 @@
 
         // Nothing was written: no deploy log row; the response warns about no backup.
         assert_eq!(resp.data["warning"].as_str().unwrap(), NO_BACKUP_WARNING);
-        let logged: (i64,) = sqlx::query_as(
+        let logged: (i64,) = sql::query_as(
             "SELECT COUNT(*) FROM alcedocore.alcedocore_system_logs \
              WHERE action = 'version_deployed' AND target = $1",
         )
@@ -967,13 +967,13 @@
         svc.update_items_by_query(&mut q, item_map! { "name" => "Dry Notes" }, &mut None)
             .await
             .unwrap();
-        let notes_id: i32 = sqlx::query_scalar(&format!(
+        let notes_id: i32 = sql::query_scalar(&format!(
             "SELECT id FROM \"{ver_schema}\".alcedocore_collections WHERE \"table\" = 'notes'"
         ))
         .fetch_one(pool)
         .await
         .unwrap();
-        sqlx::query(&format!(
+        sql::query(&format!(
             "INSERT INTO \"{ver_schema}\".alcedocore_system_logs (action, target, metadata) \
              VALUES ('collection_updated', 'alcedocore_collections', $1)"
         ))
@@ -993,7 +993,7 @@
         assert_eq!(resp.data["edits"].as_array().unwrap().len(), 1);
 
         // Production was not modified (display name still the original).
-        let dn: (Option<String>,) = sqlx::query_as(&format!(
+        let dn: (Option<String>,) = sql::query_as(&format!(
             "SELECT name FROM \"{prod_schema}\".alcedocore_collections WHERE \"table\" = 'notes'"
         ))
         .fetch_one(pool)
@@ -1001,7 +1001,7 @@
         .unwrap();
         assert_eq!(dn.0.as_deref(), Some("notes"));
         assert_eq!(resp.data["warning"].as_str().unwrap(), NO_BACKUP_WARNING);
-        let logged: (i64,) = sqlx::query_as(
+        let logged: (i64,) = sql::query_as(
             "SELECT COUNT(*) FROM alcedocore.alcedocore_system_logs \
              WHERE action = 'version_deployed' AND target = $1",
         )
@@ -1076,7 +1076,7 @@
         );
 
         // The app is now linked to production and its schema was cloned.
-        let linked: (i64,) = sqlx::query_as(
+        let linked: (i64,) = sql::query_as(
             "SELECT COUNT(*) FROM alcedocore.alcedocore_apps_versions av \
              JOIN alcedocore.alcedocore_versions v ON v.id = av.version_id \
              WHERE av.app_id = $1 AND v.version_name = 'production'",
@@ -1087,7 +1087,7 @@
         .unwrap();
         assert_eq!(linked.0, 1);
         let prod_schema = format!("{}010production", new_app);
-        let newcoll: (i64,) = sqlx::query_as(&format!(
+        let newcoll: (i64,) = sql::query_as(&format!(
             "SELECT COUNT(*) FROM \"{prod_schema}\".alcedocore_collections WHERE name = 'newcoll'"
         ))
         .fetch_one(pool)
@@ -1097,7 +1097,7 @@
 
         // The new app's production schema got its roles seeded (the migrator
         // table is copied, so m00011 never runs for it).
-        let seeded_roles: (i64,) = sqlx::query_as(&format!(
+        let seeded_roles: (i64,) = sql::query_as(&format!(
             "SELECT COUNT(*) FROM \"{prod_schema}\".alcedocore_roles WHERE name IN ('admin', 'public')"
         ))
         .fetch_one(pool)
@@ -1191,7 +1191,7 @@
         .await;
 
         // Sanity: in the version schema the FK points at the other app's VERSION schema.
-        let ver_fk: String = sqlx::query_scalar(&format!(
+        let ver_fk: String = sql::query_scalar(&format!(
             "SELECT pg_get_constraintdef(oid) FROM pg_constraint \
              WHERE contype = 'f' AND conrelid = '{}010{}.xorders'::regclass \
                AND pg_get_constraintdef(oid) LIKE '%othercoll%'",
@@ -1214,7 +1214,7 @@
 
         // After deploy, the FK in the holder's PRODUCTION schema must reference
         // the other app's PRODUCTION schema — not the version schema.
-        let prod_fk: String = sqlx::query_scalar(&format!(
+        let prod_fk: String = sql::query_scalar(&format!(
             "SELECT pg_get_constraintdef(oid) FROM pg_constraint \
              WHERE contype = 'f' AND conrelid = '{}010production.xorders'::regclass \
                AND pg_get_constraintdef(oid) LIKE '%othercoll%'",
@@ -1258,7 +1258,7 @@
         let vname = format!("dep{}", &Uuid::new_v4().simple().to_string()[..8]);
         let row = versions.create(&vname).await.unwrap();
         let vid = row.get("id").and_then(Value::as_i64).unwrap() as i32;
-        sqlx::query("DELETE FROM alcedocore.alcedocore_apps_versions WHERE version_id = $1")
+        sql::query("DELETE FROM alcedocore.alcedocore_apps_versions WHERE version_id = $1")
             .bind(vid)
             .execute(&*state.database_pool)
             .await
@@ -1292,7 +1292,7 @@
         svc.update_items_by_query(&mut q, item_map! { "name" => "Selected Notes" }, &mut None)
             .await
             .unwrap();
-        let notes_id: i32 = sqlx::query_scalar(&format!(
+        let notes_id: i32 = sql::query_scalar(&format!(
             "SELECT id FROM \"{ver_schema}\".alcedocore_collections WHERE \"table\" = 'notes'"
         ))
         .fetch_one(pool)
@@ -1313,7 +1313,7 @@
         .await
         .unwrap();
         SchemaService::refresh_schema_and_meta(&state).await.unwrap();
-        let extra_id: i32 = sqlx::query_scalar(&format!(
+        let extra_id: i32 = sql::query_scalar(&format!(
             "SELECT id FROM \"{ver_schema}\".alcedocore_collections WHERE \"table\" = 'extra'"
         ))
         .fetch_one(pool)
@@ -1335,7 +1335,7 @@
         assert_eq!(resp.data["edits"][0]["id"], json!(edit_a));
 
         // Edit A was applied to production …
-        let dn: (Option<String>,) = sqlx::query_as(&format!(
+        let dn: (Option<String>,) = sql::query_as(&format!(
             "SELECT name FROM \"{prod_schema}\".alcedocore_collections WHERE \"table\" = 'notes'"
         ))
         .fetch_one(pool)
@@ -1343,7 +1343,7 @@
         .unwrap();
         assert_eq!(dn.0.as_deref(), Some("Selected Notes"));
         // … and edit B was NOT: no extra table, no extra metadata row.
-        let extra_table: (bool,) = sqlx::query_as("SELECT to_regclass($1) IS NOT NULL")
+        let extra_table: (bool,) = sql::query_as("SELECT to_regclass($1) IS NOT NULL")
             .bind(format!("{}.extra", prod_schema))
             .fetch_one(pool)
             .await
@@ -1376,13 +1376,13 @@
         .await
         .unwrap();
         SchemaService::refresh_schema_and_meta(state).await.unwrap();
-        let field_id: i32 = sqlx::query_scalar(&format!(
+        let field_id: i32 = sql::query_scalar(&format!(
             "SELECT id FROM \"{ver_schema}\".alcedocore_fields WHERE api_name = 'body'"
         ))
         .fetch_one(pool)
         .await
         .unwrap();
-        let notes_id: i32 = sqlx::query_scalar(&format!(
+        let notes_id: i32 = sql::query_scalar(&format!(
             "SELECT id FROM \"{ver_schema}\".alcedocore_collections WHERE \"table\" = 'notes'"
         ))
         .fetch_one(pool)
@@ -1405,7 +1405,7 @@
     }
 
     async fn column_exists(pool: &PgPool, schema: &str, table: &str, column: &str) -> bool {
-        sqlx::query_scalar(
+        sql::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM information_schema.columns \
              WHERE table_schema = $1 AND table_name = $2 AND column_name = $3)",
         )
@@ -1539,7 +1539,7 @@
         assert!(column_exists(pool, &prod_schema, "notes", "body").await);
 
         // Simulate a pre-fix deploy: metadata row present, physical column gone.
-        sqlx::query(&format!(
+        sql::query(&format!(
             "ALTER TABLE \"{prod_schema}\".notes DROP COLUMN body"
         ))
         .execute(pool)
@@ -1567,7 +1567,7 @@
     /// The FK definition on `schema.table` whose constrained column is `col`
     /// (e.g. `FOREIGN KEY (parent) REFERENCES ...`), if any.
     async fn fk_def_for(pool: &PgPool, schema: &str, table: &str, col: &str) -> Option<String> {
-        sqlx::query_scalar(
+        sql::query_scalar(
             "SELECT pg_get_constraintdef(oid) FROM pg_constraint \
              WHERE contype = 'f' AND conrelid = $1::regclass \
                AND pg_get_constraintdef(oid) LIKE $2",
@@ -1581,7 +1581,7 @@
 
     /// Whether that FK is validated (`convalidated`).
     async fn fk_validated(pool: &PgPool, schema: &str, table: &str, col: &str) -> Option<bool> {
-        sqlx::query_scalar(
+        sql::query_scalar(
             "SELECT convalidated FROM pg_constraint \
              WHERE contype = 'f' AND conrelid = $1::regclass \
                AND pg_get_constraintdef(oid) LIKE $2",
@@ -1627,13 +1627,13 @@
             fk_def_for(pool, &ver_schema, "notes", "parent").await.is_some(),
             "version schema must have the FK for the relation field"
         );
-        let field_id: i32 = sqlx::query_scalar(&format!(
+        let field_id: i32 = sql::query_scalar(&format!(
             "SELECT id FROM \"{ver_schema}\".alcedocore_fields WHERE api_name = 'parent'"
         ))
         .fetch_one(pool)
         .await
         .unwrap();
-        let notes_id: i32 = sqlx::query_scalar(&format!(
+        let notes_id: i32 = sql::query_scalar(&format!(
             "SELECT id FROM \"{ver_schema}\".alcedocore_collections WHERE \"table\" = 'notes'"
         ))
         .fetch_one(pool)
@@ -1750,13 +1750,13 @@
 
         // Simulate a pre-sync production table: the column exists (as an old
         // deploy would have left it) with an orphan row pointing nowhere.
-        sqlx::query(&format!(
+        sql::query(&format!(
             "ALTER TABLE \"{prod_schema}\".notes ADD COLUMN parent uuid"
         ))
         .execute(pool)
         .await
         .unwrap();
-        sqlx::query(&format!(
+        sql::query(&format!(
             "INSERT INTO \"{prod_schema}\".notes (title, parent) VALUES ('orphan', gen_random_uuid())"
         ))
         .execute(pool)
@@ -1867,13 +1867,13 @@
             ver_fk.contains(&format!("{other}010{vslug}.")),
             "version FK should reference the other app's version schema: {ver_fk}"
         );
-        let field_id: i32 = sqlx::query_scalar(&format!(
+        let field_id: i32 = sql::query_scalar(&format!(
             "SELECT id FROM \"{holder_ver_schema}\".alcedocore_fields WHERE api_name = 'other_ref'"
         ))
         .fetch_one(pool)
         .await
         .unwrap();
-        let notes_id: i32 = sqlx::query_scalar(&format!(
+        let notes_id: i32 = sql::query_scalar(&format!(
             "SELECT id FROM \"{holder_ver_schema}\".alcedocore_collections WHERE \"table\" = 'notes'"
         ))
         .fetch_one(pool)
@@ -1951,7 +1951,7 @@
         .unwrap();
         SchemaService::refresh_schema_and_meta(&state).await.unwrap();
         // Record the edit (the test app state's log channel is not drained).
-        let (_fid, fmeta): (i32, Value) = sqlx::query_as(&format!(
+        let (_fid, fmeta): (i32, Value) = sql::query_as(&format!(
             "SELECT id, to_jsonb(f) FROM \"{ver_schema}\".alcedocore_fields f WHERE api_name = 'title'"
         ))
         .fetch_one(pool)
@@ -1976,7 +1976,7 @@
             resp.data
         );
         // Production untouched: metadata row still string, column still there.
-        let prod_type: String = sqlx::query_scalar(&format!(
+        let prod_type: String = sql::query_scalar(&format!(
             "SELECT options->>'type' FROM \"{prod_schema}\".alcedocore_fields WHERE api_name = 'title'"
         ))
         .fetch_one(pool)
@@ -2057,7 +2057,7 @@
             "unsupported must flag the unique change: {}",
             resp.data
         );
-        let prod_unique: String = sqlx::query_scalar(&format!(
+        let prod_unique: String = sql::query_scalar(&format!(
             "SELECT COALESCE(options->>'unique', 'false') FROM \"{prod_schema}\".alcedocore_fields WHERE api_name = 'title'"
         ))
         .fetch_one(pool)
@@ -2116,7 +2116,7 @@
             "unsupported must contain field_type_change: {}",
             resp.data
         );
-        let prod_type: String = sqlx::query_scalar(&format!(
+        let prod_type: String = sql::query_scalar(&format!(
             "SELECT options->>'type' FROM \"{prod_schema}\".alcedocore_fields WHERE api_name = 'title'"
         ))
         .fetch_one(pool)
@@ -2164,7 +2164,7 @@
         assert_eq!(gone, 0);
         // Record the deletion edit with the field's identity (collection_id +
         // api_name), as the real activity-log hook would.
-        let (title_id, notes_id): (i32, i32) = sqlx::query_as(&format!(
+        let (title_id, notes_id): (i32, i32) = sql::query_as(&format!(
             "SELECT f.id, f.collection_id FROM \"{prod_schema}\".alcedocore_fields f \
              WHERE f.api_name = 'title'"
         ))
@@ -2232,13 +2232,13 @@
         let (vid, vname) = create_isolated_version(&state, app_id).await;
         let ver_schema = format!("{}010{}", app, slugify(&vname));
 
-        let notes_id: i32 = sqlx::query_scalar(&format!(
+        let notes_id: i32 = sql::query_scalar(&format!(
             "SELECT id FROM \"{ver_schema}\".alcedocore_collections WHERE \"table\" = 'notes'"
         ))
         .fetch_one(pool)
         .await
         .unwrap();
-        let extra_id: i32 = sqlx::query_scalar(&format!(
+        let extra_id: i32 = sql::query_scalar(&format!(
             "SELECT id FROM \"{ver_schema}\".alcedocore_collections WHERE \"table\" = 'extra'"
         ))
         .fetch_one(pool)
@@ -2260,7 +2260,7 @@
             .await
             .unwrap();
         let edit_notes = insert_sys_log(&state, &ver_schema, "collection_updated", "alcedocore_collections", json!({ "id": notes_id, "name": "notes" })).await;
-        sqlx::query(&format!(
+        sql::query(&format!(
             "INSERT INTO \"{prod_schema}\".alcedocore_system_logs (action, target, metadata) \
              VALUES ('collection_updated', 'alcedocore_collections', $1)"
         ))
@@ -2291,7 +2291,7 @@
 
         // No backup exists, so skip mode cannot restore the conflicting prod
         // row: the wholesale overwrite wins and the conflict is only reported.
-        let notes_name: (Option<String>,) = sqlx::query_as(&format!(
+        let notes_name: (Option<String>,) = sql::query_as(&format!(
             "SELECT name FROM \"{prod_schema}\".alcedocore_collections WHERE \"table\" = 'notes'"
         ))
         .fetch_one(pool)
@@ -2299,7 +2299,7 @@
         .unwrap();
         assert_eq!(notes_name.0.as_deref(), Some("Skip Notes"));
         // … while the non-conflicting edit was deployed.
-        let extra_name: (Option<String>,) = sqlx::query_as(&format!(
+        let extra_name: (Option<String>,) = sql::query_as(&format!(
             "SELECT name FROM \"{prod_schema}\".alcedocore_collections WHERE \"table\" = 'extra'"
         ))
         .fetch_one(pool)
@@ -2324,7 +2324,7 @@
         let cols_before = scalar_i64(&state, &format!(
             "SELECT COUNT(*) FROM \"{prod_schema}\".alcedocore_collections")).await;
         assert!(cols_before > 0);
-        let fks_before: i64 = sqlx::query_scalar(
+        let fks_before: i64 = sql::query_scalar(
             "SELECT COUNT(*) FROM pg_constraint c \
              JOIN pg_class cl ON cl.oid = c.conrelid \
              JOIN pg_namespace n ON n.oid = cl.relnamespace \
@@ -2350,7 +2350,7 @@
         let cols_after = scalar_i64(&state, &format!(
             "SELECT COUNT(*) FROM \"{prod_schema}\".alcedocore_collections")).await;
         assert_eq!(cols_after, cols_before, "TRUNCATE must have been rolled back");
-        let fks_after: i64 = sqlx::query_scalar(
+        let fks_after: i64 = sql::query_scalar(
             "SELECT COUNT(*) FROM pg_constraint c \
              JOIN pg_class cl ON cl.oid = c.conrelid \
              JOIN pg_namespace n ON n.oid = cl.relnamespace \
@@ -2376,7 +2376,7 @@
 
         let (vid, vname) = create_isolated_version(&state, app_id).await;
 
-        let version_av_id: i32 = sqlx::query_scalar(
+        let version_av_id: i32 = sql::query_scalar(
             "SELECT id FROM alcedocore.alcedocore_apps_versions WHERE app_id = $1 AND version_id = $2",
         )
         .bind(app_id)
@@ -2386,7 +2386,7 @@
         .unwrap();
         let slug = format!("dedup-test-{}", &vname[3..]);
         let prefix = format!("/dd{}", &vname[3..]);
-        let plugin_id: i32 = sqlx::query_scalar(
+        let plugin_id: i32 = sql::query_scalar(
             "INSERT INTO alcedocore.alcedocore_plugins (slug, registry_id, plugin_type, image) \
              VALUES ($1, 1, 'dynamic', 'localhost:5000/deploy-test:1.0.0') RETURNING id",
         )
@@ -2394,7 +2394,7 @@
         .fetch_one(pool)
         .await
         .unwrap();
-        let old_install_id: i32 = sqlx::query_scalar(
+        let old_install_id: i32 = sql::query_scalar(
             "INSERT INTO alcedocore.alcedocore_plugins_installs \
              (plugin_id, app_version_id, plugin_version, enabled) \
              VALUES ($1, $2, '1.0.0', true) RETURNING id",
@@ -2404,7 +2404,7 @@
         .fetch_one(pool)
         .await
         .unwrap();
-        sqlx::query(
+        sql::query(
             "INSERT INTO alcedocore.alcedocore_route_mappings (domain, path_prefix, install_id) \
              VALUES (NULL, $1, $2)",
         )
@@ -2414,7 +2414,7 @@
         .await
         .unwrap();
 
-        let prod_av_id: i32 = sqlx::query_scalar(
+        let prod_av_id: i32 = sql::query_scalar(
             "SELECT av.id FROM alcedocore.alcedocore_apps_versions av \
              JOIN alcedocore.alcedocore_versions v ON v.id = av.version_id \
              WHERE av.app_id = $1 AND v.version_name = 'production'",
@@ -2434,7 +2434,7 @@
         }
 
         // Exactly one install for (plugin_id, prod app_version_id) …
-        let installs: (i64,) = sqlx::query_as(
+        let installs: (i64,) = sql::query_as(
             "SELECT COUNT(*) FROM alcedocore.alcedocore_plugins_installs \
              WHERE plugin_id = $1 AND app_version_id = $2",
         )
@@ -2446,7 +2446,7 @@
         assert_eq!(installs.0, 1, "re-deploy must not duplicate the install");
         // … and exactly one route mapping for the prefix (NULL domain included),
         // pointing at that install.
-        let rms: Vec<(i32, i32)> = sqlx::query_as(
+        let rms: Vec<(i32, i32)> = sql::query_as(
             "SELECT id, install_id FROM alcedocore.alcedocore_route_mappings WHERE path_prefix = $1",
         )
         .bind(&prefix)
@@ -2454,7 +2454,7 @@
         .await
         .unwrap();
         assert_eq!(rms.len(), 1, "re-deploy must not duplicate the route mapping");
-        let install_id: i32 = sqlx::query_scalar(
+        let install_id: i32 = sql::query_scalar(
             "SELECT id FROM alcedocore.alcedocore_plugins_installs \
              WHERE plugin_id = $1 AND app_version_id = $2",
         )
@@ -2465,8 +2465,8 @@
         .unwrap();
         assert_eq!(rms[0].1, install_id);
 
-        let _ = sqlx::query("DELETE FROM alcedocore.alcedocore_route_mappings WHERE path_prefix = $1").bind(&prefix).execute(pool).await;
-        let _ = sqlx::query("DELETE FROM alcedocore.alcedocore_plugins WHERE slug = $1").bind(&slug).execute(pool).await;
+        let _ = sql::query("DELETE FROM alcedocore.alcedocore_route_mappings WHERE path_prefix = $1").bind(&prefix).execute(pool).await;
+        let _ = sql::query("DELETE FROM alcedocore.alcedocore_plugins WHERE slug = $1").bind(&slug).execute(pool).await;
         cleanup_version(&state, vid, &vname).await;
         cleanup_app(&state, app).await;
     }
@@ -2493,7 +2493,7 @@
         assert_eq!(r2.data["deployed"], json!(true));
         assert!(r1.data.get("backup_version").is_none() && r2.data.get("backup_version").is_none());
         assert_eq!(r1.data["warning"].as_str().unwrap(), NO_BACKUP_WARNING);
-        let backups: (i64,) = sqlx::query_as(
+        let backups: (i64,) = sql::query_as(
             "SELECT COUNT(*) FROM alcedocore.alcedocore_versions WHERE version_name LIKE 'backup_before_deploy_%'",
         )
         .fetch_one(&*state.database_pool)
@@ -2568,7 +2568,7 @@
         );
 
         let prod_schema = format!("{}010production", new_app);
-        let linked: (i64,) = sqlx::query_as(
+        let linked: (i64,) = sql::query_as(
             "SELECT COUNT(*) FROM alcedocore.alcedocore_apps_versions av \
              JOIN alcedocore.alcedocore_versions v ON v.id = av.version_id \
              WHERE av.app_id = $1 AND v.version_name = 'production'",
@@ -2578,7 +2578,7 @@
         .await
         .unwrap();
         assert_eq!(linked.0, 1);
-        let seeded_roles: (i64,) = sqlx::query_as(&format!(
+        let seeded_roles: (i64,) = sql::query_as(&format!(
             "SELECT COUNT(*) FROM \"{prod_schema}\".alcedocore_roles WHERE name IN ('admin', 'public')"
         ))
         .fetch_one(pool)

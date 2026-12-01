@@ -1,3 +1,4 @@
+use crate::utils::sql;
 use sqlx::{PgConnection, Postgres};
 use sqlx_migrator::error::Error;
 use sqlx_migrator::migration::Migration;
@@ -23,7 +24,7 @@ impl Operation<Postgres> for M0022Operation {
         // the DELETE would violate the collection_view_fields FK. The
         // view-fields table may legitimately be absent (schemas cloned before
         // m0002 created it), so guard the UPDATE on its existence.
-        let view_fields_exists: Option<(bool,)> = sqlx::query_as(
+        let view_fields_exists: Option<(bool,)> = sql::query_as(
             "SELECT EXISTS (
                 SELECT 1 FROM information_schema.tables
                 WHERE table_schema = $1 AND table_name = 'alcedocore_collection_view_fields'
@@ -33,7 +34,7 @@ impl Operation<Postgres> for M0022Operation {
         .fetch_optional(&mut *connection)
         .await?;
         if view_fields_exists.map(|(exists,)| exists).unwrap_or(false) {
-            sqlx::query(&format!(
+            sql::query(&format!(
                 r#"UPDATE {schema}."alcedocore_collection_view_fields" AS cvf
                SET field = k.keep_id
                FROM {schema}."alcedocore_fields" AS f
@@ -47,7 +48,7 @@ impl Operation<Postgres> for M0022Operation {
             .execute(&mut *connection)
             .await?;
         }
-        sqlx::query(&format!(
+        sql::query(&format!(
             r#"DELETE FROM {schema}."alcedocore_fields" AS f
                USING (
                    SELECT collection_id, api_name, MIN(id) AS keep_id
@@ -60,7 +61,7 @@ impl Operation<Postgres> for M0022Operation {
         ))
         .execute(&mut *connection)
         .await?;
-        sqlx::query(&format!(
+        sql::query(&format!(
             r#"CREATE UNIQUE INDEX IF NOT EXISTS alcedocore_fields_collection_api_key ON {schema}."alcedocore_fields" (collection_id, api_name);"#
         ))
         .execute(&mut *connection)
@@ -70,7 +71,7 @@ impl Operation<Postgres> for M0022Operation {
 
     async fn down(&self, connection: &mut PgConnection) -> Result<(), Error> {
         let schema = quote(&self.app_context.schema_name());
-        sqlx::query(&format!(
+        sql::query(&format!(
             r#"DROP INDEX IF EXISTS {schema}.alcedocore_fields_collection_api_key;"#
         ))
         .execute(&mut *connection)
