@@ -1,12 +1,71 @@
 <script setup lang="ts">
-import { onMounted } from "vue";
+import { computed, onMounted, ref } from "vue";
 import { useSettingsStore, CATEGORIES } from "@/stores/settingsStore";
-import { appPath } from "@/utils/appHeaders";
+import { usePluginsStore } from "@/stores/plugins";
+import { appPath, getAppHeaders } from "@/utils/appHeaders";
 
 const store = useSettingsStore();
+const pluginsStore = usePluginsStore();
+
+// Plugin pages marked `settings_page: true` in their manifest appear as
+// extra cards in this overview, linking to /p/{slug}{path}.
+interface PluginSettingsCard {
+    key: string;
+    label: string;
+    icon: string;
+    description: string;
+    to: string;
+}
+const pluginCards = ref<PluginSettingsCard[]>([]);
+
+async function loadPluginCards() {
+    const { app, version } = getAppHeaders();
+    if (!app || !version) return;
+    try {
+        await pluginsStore.fetchPlugins();
+        const cards: PluginSettingsCard[] = [];
+        for (const plugin of pluginsStore.plugins) {
+            if (plugin.status !== "enabled") continue;
+            // App-scoped install matching the current app/version; fall back
+            // to the global install for system plugins (e.g. mcp).
+            const install =
+                plugin.installations.find(
+                    (i) =>
+                        i.enabled &&
+                        (i.api_name ?? i.app_name) === app &&
+                        i.version_name === version,
+                ) ?? plugin.installations.find((i) => i.enabled);
+            if (!install) continue;
+            try {
+                const pages = (await pluginsStore.fetchPluginPages(
+                    plugin.name,
+                    install.id,
+                )) as any[];
+                for (const page of pages) {
+                    if (!page.settings_page) continue;
+                    cards.push({
+                        key: `${plugin.name}${page.path}`,
+                        label: page.label || `${plugin.name} ${page.path}`,
+                        icon: page.icon || "extension",
+                        description: `${plugin.name} plugin`,
+                        to: appPath(
+                            `/p/${encodeURIComponent(plugin.name)}${page.path}`,
+                        ),
+                    });
+                }
+            } catch {
+                // plugin without a pages bundle — skip
+            }
+        }
+        pluginCards.value = cards;
+    } catch {
+        // plugins list unavailable — just show built-in categories
+    }
+}
 
 onMounted(() => {
     store.fetchSettings();
+    loadPluginCards();
 });
 </script>
 
@@ -67,6 +126,35 @@ onMounted(() => {
                         </div>
                         <div class="text-sm text-gray-500">
                             {{ category.description }}
+                        </div>
+                    </div>
+                    <div
+                        class="flex items-center justify-between ml-auto my-auto"
+                    >
+                        <span
+                            class="material-symbols-outlined text-gray-400 group-hover:text-blue-500 transition-colors text-lg"
+                            >chevron_right</span
+                        >
+                    </div>
+                </div>
+            </router-link>
+            <router-link
+                v-for="card in pluginCards"
+                :key="card.key"
+                :to="card.to"
+                class="bg-white rounded-lg shadow-sm border border-gray-200 p-6 hover:shadow-md hover:border-blue-300 transition-all group cursor-pointer"
+            >
+                <div class="flex items-center gap-3">
+                    <span
+                        class="material-symbols-outlined text-gray-500 text-2xl"
+                        >{{ card.icon }}</span
+                    >
+                    <div>
+                        <div class="font-semibold text-gray-900">
+                            {{ card.label }}
+                        </div>
+                        <div class="text-sm text-gray-500">
+                            {{ card.description }}
                         </div>
                     </div>
                     <div
