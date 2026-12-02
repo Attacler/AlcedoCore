@@ -47,7 +47,7 @@ impl Migration<Postgres> for M0016Migration {
     }
 
     fn parents(&self) -> Vec<Box<dyn Migration<Postgres>>> {
-        vec![]
+        vec![Box::new(super::m00015_plugin_versions::M0015Migration)]
     }
 
     fn operations(&self) -> Vec<Box<dyn Operation<Postgres>>> {

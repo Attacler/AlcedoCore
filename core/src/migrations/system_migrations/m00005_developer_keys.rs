@@ -90,7 +90,9 @@ impl Migration<Postgres> for M0005Migration {
     }
 
     fn parents(&self) -> Vec<Box<dyn Migration<Postgres>>> {
-        vec![]
+        vec![Box::new(super::m00004_sessions::M0004Migration {
+            app_context: self.app_context.clone(),
+        })]
     }
 
     fn operations(&self) -> Vec<Box<dyn Operation<Postgres>>> {

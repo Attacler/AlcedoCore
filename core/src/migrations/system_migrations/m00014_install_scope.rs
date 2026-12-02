@@ -94,7 +94,7 @@ impl Migration<Postgres> for M0014Migration {
     }
 
     fn parents(&self) -> Vec<Box<dyn Migration<Postgres>>> {
-        vec![]
+        vec![Box::new(super::m00013_plugin_recovery::M0013Migration)]
     }
 
     fn operations(&self) -> Vec<Box<dyn Operation<Postgres>>> {

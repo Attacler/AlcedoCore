@@ -4,6 +4,8 @@ use sqlx_migrator::error::Error;
 use sqlx_migrator::migration::Migration;
 use sqlx_migrator::operation::Operation;
 
+use crate::services::context::{AppContext, RequestSource};
+
 /// Record the image repository the plugin was deployed from, so the wizard can
 /// be prefilled (registry + repo + tag) when deploying to another app version.
 pub(crate) struct M0010Operation;
@@ -43,7 +45,9 @@ impl Migration<Postgres> for M0010Migration {
     }
 
     fn parents(&self) -> Vec<Box<dyn Migration<Postgres>>> {
-        vec![]
+        vec![Box::new(super::m00009_plugins::M0009Migration {
+            app_context: AppContext::system(RequestSource::Migration),
+        })]
     }
 
     fn operations(&self) -> Vec<Box<dyn Operation<Postgres>>> {

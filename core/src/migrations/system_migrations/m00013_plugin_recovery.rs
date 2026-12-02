@@ -4,6 +4,8 @@ use sqlx_migrator::error::Error;
 use sqlx_migrator::migration::Migration;
 use sqlx_migrator::operation::Operation;
 
+use crate::services::context::{AppContext, RequestSource};
+
 /// Crash recovery state for plugin installs.
 ///
 /// `alcedocore_plugin_recovery` tracks restart attempts per install so the
@@ -51,7 +53,9 @@ impl Migration<Postgres> for M0013Migration {
     }
 
     fn parents(&self) -> Vec<Box<dyn Migration<Postgres>>> {
-        vec![]
+        vec![Box::new(super::m00012_route_mappings::M0012Migration {
+            app_context: AppContext::system(RequestSource::Migration),
+        })]
     }
 
     fn operations(&self) -> Vec<Box<dyn Operation<Postgres>>> {
