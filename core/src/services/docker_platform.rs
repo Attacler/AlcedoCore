@@ -971,8 +971,8 @@ impl PluginPlatform for DockerPlatform {
 
         let credentials = self.registry_credentials(&slug).await.unwrap_or(None);
         if let Err(e) = self.pull_image(image, &version, credentials).await {
-            tracing::info!(
-                "[DOCKER] Preview pull of {} failed ({}); trying what is local",
+            tracing::warn!(
+                "[DOCKER] FAILED to pull {} ({}); trying what is local",
                 reference,
                 e
             );

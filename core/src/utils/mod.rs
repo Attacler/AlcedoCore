@@ -1,4 +1,5 @@
 pub mod extract_request_uuid;
+pub mod logging;
 pub mod session_cookie;
 pub mod sql;
 pub mod test_utils;

@@ -10,6 +10,7 @@ use std::sync::Arc;
 use tokio::sync::{Mutex, RwLock};
 use tracing::Level;
 use tracing_subscriber::EnvFilter;
+
 mod app;
 mod platform;
 
@@ -39,6 +40,7 @@ use crate::{
 async fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::from_default_env().add_directive(Level::INFO.into()))
+        .with_writer(utils::logging::SplitWriter)
         .init();
     let config = get_config();
     let database_pool = services::postgres::pool::setup_pool(&config).await?;

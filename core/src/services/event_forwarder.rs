@@ -46,8 +46,7 @@ static SUBSCRIBERS: OnceLock<dashmap::DashMap<i32, (Instant, Arc<Vec<Subscriber>
     OnceLock::new();
 static CONCURRENCY: OnceLock<Arc<Semaphore>> = OnceLock::new();
 static LOCAL_GEN: OnceLock<std::sync::Mutex<String>> = OnceLock::new();
-static APP_VERSION_LIST: OnceLock<std::sync::Mutex<Option<(Vec<i32>, Instant)>>> =
-    OnceLock::new();
+static APP_VERSION_LIST: OnceLock<std::sync::Mutex<Option<(Vec<i32>, Instant)>>> = OnceLock::new();
 
 fn local_gen() -> &'static std::sync::Mutex<String> {
     LOCAL_GEN.get_or_init(|| std::sync::Mutex::new(String::new()))
@@ -80,7 +79,10 @@ async fn refresh_if_stale(state: &AppState) {
         subscriber_cache().clear();
         app_version_id_cache().clear();
         manifest_events_cache().clear();
-        *APP_VERSION_LIST.get_or_init(|| std::sync::Mutex::new(None)).lock().unwrap() = None;
+        *APP_VERSION_LIST
+            .get_or_init(|| std::sync::Mutex::new(None))
+            .lock()
+            .unwrap() = None;
         *local_gen().lock().unwrap() = token;
     }
 }
@@ -127,7 +129,10 @@ pub async fn invalidate_all(state: &AppState) {
     subscriber_cache().clear();
     app_version_id_cache().clear();
     manifest_events_cache().clear();
-    *APP_VERSION_LIST.get_or_init(|| std::sync::Mutex::new(None)).lock().unwrap() = None;
+    *APP_VERSION_LIST
+        .get_or_init(|| std::sync::Mutex::new(None))
+        .lock()
+        .unwrap() = None;
     bump_generation(state).await;
 }
 
@@ -257,7 +262,12 @@ async fn all_app_version_ids(state: &AppState) -> Vec<i32> {
 /// context, only that app version's installs receive it; with the system
 /// context (global entities like users), it broadcasts to all app versions,
 /// matching v1's global subscription matching.
-pub async fn deliver_event(state: &AppState, context: &AppContext, event_type: &str, payload: Value) {
+pub async fn deliver_event(
+    state: &AppState,
+    context: &AppContext,
+    event_type: &str,
+    payload: Value,
+) {
     refresh_if_stale(state).await;
 
     if context.app_name == "alcedocore" {
@@ -274,6 +284,15 @@ pub async fn deliver_event(state: &AppState, context: &AppContext, event_type: &
             context.version
         );
         return;
+    };
+
+    let payload = match payload {
+        Value::Object(mut obj) => {
+            obj.insert("app".to_string(), json!(context.app_name));
+            obj.insert("version".to_string(), json!(context.version));
+            Value::Object(obj)
+        }
+        other => other,
     };
     deliver_event_to_app_version(state, app_version_id, event_type, payload).await;
 }
@@ -329,7 +348,10 @@ pub async fn deliver_event_to_app_version(
         )
         .await
         {
-            tracing::error!("[EVENTS] failed to enqueue {event_type} for {}: {e}", subscriber.slug);
+            tracing::error!(
+                "[EVENTS] failed to enqueue {event_type} for {}: {e}",
+                subscriber.slug
+            );
         }
     }
 }
@@ -389,6 +411,8 @@ async fn deliver_one(
         .uri(&url)
         .header("content-type", "application/json")
         .header("x-request-id", &request_id)
+        .header("x-app", identity.app.as_deref().unwrap_or(""))
+        .header("x-version", identity.version.as_deref().unwrap_or(""))
         .body(axum::body::Body::from(bytes))
     {
         Ok(request) => request,
@@ -510,7 +534,9 @@ pub async fn run_queue_consumer(state: crate::AppState) {
         ev: QueuedEvent,
         state: apalis::prelude::Data<crate::AppState>,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        deliver_one_simple(state.0.clone(), ev).await.map_err(|e| e.into())
+        deliver_one_simple(state.0.clone(), ev)
+            .await
+            .map_err(|e| e.into())
     }
 
     let worker = WorkerBuilder::new(worker_name)
@@ -525,10 +551,7 @@ pub async fn run_queue_consumer(state: crate::AppState) {
 
 /// Deliver one queued event to its plugin over HTTP (no semaphore — apalis
 /// bounds in-flight work via the worker concurrency limit).
-async fn deliver_one_simple(
-    state: crate::AppState,
-    ev: QueuedEvent,
-) -> Result<(), String> {
+async fn deliver_one_simple(state: crate::AppState, ev: QueuedEvent) -> Result<(), String> {
     let address = state
         .platform
         .get_address(&ev.deployment_id)
@@ -551,7 +574,11 @@ async fn deliver_one_simple(
         .uri(&url)
         .header("content-type", "application/json")
         .header("x-request-id", &request_id)
-        .body(axum::body::Body::from(serde_json::to_vec(&body).map_err(|e| e.to_string())?))
+        .header("x-app", ev.identity.app.as_deref().unwrap_or(""))
+        .header("x-version", ev.identity.version.as_deref().unwrap_or(""))
+        .body(axum::body::Body::from(
+            serde_json::to_vec(&body).map_err(|e| e.to_string())?,
+        ))
         .map_err(|e| e.to_string())?;
     let resp = tokio::time::timeout(DELIVERY_TIMEOUT, client.request(req))
         .await

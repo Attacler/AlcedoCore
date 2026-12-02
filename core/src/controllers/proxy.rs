@@ -153,6 +153,16 @@ async fn proxy_plugin(State(state): State<AppState>, req: Request) -> Response {
         headers.insert(name.clone(), value.clone());
     }
     headers.insert(HeaderName::from_static("x-request-id"), header_value);
+
+    let identity = install.identity();
+    for (name, value) in [("x-app", identity.app), ("x-version", identity.version)] {
+        if let Some(value) = value.filter(|v| !v.is_empty()) {
+            if let Ok(v) = HeaderValue::from_str(&value) {
+                headers.insert(HeaderName::from_static(name), v);
+            }
+        }
+    }
+
     parts.headers = headers;
 
     // Static assets never call back into the core, so skip the cache write.
@@ -247,9 +257,19 @@ async fn public_file_response(state: &AppState, install_id: i64, uri: &Uri) -> O
         relative,
         bytes.len()
     );
+    // index.html must always be revalidated (it references hashed assets);
+    // hashed assets are content-addressed and can be cached forever.
+    let cache_control = if relative.ends_with(".html") {
+        "no-cache"
+    } else {
+        "public, max-age=31536000, immutable"
+    };
     Some(
         (
-            [(axum::http::header::CONTENT_TYPE, mime)],
+            [
+                (axum::http::header::CONTENT_TYPE, mime),
+                (axum::http::header::CACHE_CONTROL, cache_control.to_string()),
+            ],
             Body::from(bytes),
         )
             .into_response(),

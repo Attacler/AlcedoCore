@@ -125,6 +125,7 @@ async fn deploy_from_manifest(state: &AppState, url: &str) -> Result<(), AlcedoE
 
     let mut deployed = 0usize;
     let mut skipped = 0usize;
+    let mut failed = 0usize;
 
     for cfg in &manifest.plugins {
         // Check min_core_version.
@@ -160,11 +161,11 @@ async fn deploy_from_manifest(state: &AppState, url: &str) -> Result<(), AlcedoE
         let plugin_type = cfg.plugin_type.as_deref().unwrap_or("dynamic");
         let result = match plugin_type {
             "static" => register_static_plugin(state, cfg).await,
-            _ => deploy_dynamic_plugin(state, cfg).await,
+            _ => deploy_dynamic_plugin(state, cfg).await.map(|_| true),
         };
 
         match result {
-            Ok(()) => {
+            Ok(true) => {
                 deployed += 1;
                 tracing::info!(
                     "[SYSTEM-PLUGINS] Deployed system plugin '{}' v{} ({})",
@@ -173,9 +174,19 @@ async fn deploy_from_manifest(state: &AppState, url: &str) -> Result<(), AlcedoE
                     plugin_type
                 );
             }
+            Ok(false) => {
+                failed += 1;
+                tracing::error!(
+                    "[SYSTEM-PLUGINS] FAILED to deploy '{}' v{} ({}): image could not be pulled/extracted — registered but NOT deployed",
+                    cfg.slug,
+                    cfg.version,
+                    plugin_type
+                );
+            }
             Err(e) => {
-                tracing::warn!(
-                    "[SYSTEM-PLUGINS] Failed to deploy '{}' v{} ({}): {}",
+                failed += 1;
+                tracing::error!(
+                    "[SYSTEM-PLUGINS] FAILED to deploy '{}' v{} ({}): {}",
                     cfg.slug,
                     cfg.version,
                     plugin_type,
@@ -186,9 +197,10 @@ async fn deploy_from_manifest(state: &AppState, url: &str) -> Result<(), AlcedoE
     }
 
     tracing::info!(
-        "[SYSTEM-PLUGINS] Done: {} deployed, {} skipped",
+        "[SYSTEM-PLUGINS] Done: {} deployed, {} skipped, {} failed",
         deployed,
-        skipped
+        skipped,
+        failed
     );
     Ok(())
 }
@@ -198,10 +210,12 @@ async fn deploy_from_manifest(state: &AppState, url: &str) -> Result<(), AlcedoE
 /// Register a static system plugin: extract `public/` from the image,
 /// upsert catalog + global install, create route mapping from `accessable_url`,
 /// record version. No Docker container is spawned.
+/// Returns `Ok(false)` when the image could not be pulled/extracted (the
+/// plugin is still registered, but not deployed).
 async fn register_static_plugin(
     state: &AppState,
     cfg: &RemotePluginConfig,
-) -> Result<(), AlcedoError> {
+) -> Result<bool, AlcedoError> {
     let pool = &*state.database_pool;
     let slug = &cfg.slug;
     let version = &cfg.version;
@@ -330,6 +344,7 @@ async fn register_static_plugin(
 
     // 4. Extract public/ and manifest.json from the image.
     let plugin_root = plugin_dir(&state.config, install_id);
+    let mut extracted = true;
     for (src, sub_name) in [("/app/public", "public"), ("/app/manifest.json", "")] {
         let dest = if sub_name.is_empty() {
             plugin_root.clone()
@@ -341,11 +356,13 @@ async fn register_static_plugin(
             .extract_from_image(&cfg.image, version, src, &dest)
             .await
         {
-            tracing::warn!(
-                "[SYSTEM-PLUGINS] Could not extract {} from {} for '{}': {}",
+            extracted = false;
+            tracing::error!(
+                "[SYSTEM-PLUGINS] FAILED to extract {} from {} for '{}' v{}: {} — plugin is registered but NOT deployed",
                 src,
                 cfg.image,
                 slug,
+                version,
                 e
             );
         }
@@ -372,7 +389,7 @@ async fn register_static_plugin(
                 url,
                 cfg.slug
             );
-            return Ok(());
+            return Ok(extracted);
         };
         let existing_mapping = sql::query(
             "SELECT id FROM alcedocore.alcedocore_route_mappings \
@@ -417,7 +434,7 @@ async fn register_static_plugin(
     invalidate_install_cache(state, install_id).await;
     crate::services::event_forwarder::invalidate_all(state).await;
 
-    Ok(())
+    Ok(extracted)
 }
 
 // --- dynamic plugins -----------------------------------------------------
@@ -429,6 +446,29 @@ async fn deploy_dynamic_plugin(
 ) -> Result<(), AlcedoError> {
     let plugins_svc = PluginsService::new(state);
 
+    // Read the manifest from the image so the install gets the scopes the
+    // plugin declares (same as register_static_plugin).
+    let image_manifest = state
+        .platform
+        .preview_manifest(&cfg.image)
+        .await?
+        .unwrap_or(Value::Null);
+    let granted_scopes = image_manifest
+        .get("scopes")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            let names: Vec<String> = arr
+                .iter()
+                .filter_map(|v| v.get("name").and_then(Value::as_str).map(String::from))
+                .collect();
+            Value::Array(names.into_iter().map(Value::String).collect())
+        })
+        .unwrap_or(Value::Array(vec![]));
+    let requested_scopes = image_manifest
+        .get("scopes")
+        .cloned()
+        .unwrap_or(Value::Array(vec![]));
+
     let deploy_input = DeployInput {
         slug: cfg.slug.clone(),
         plugin_version: cfg.version.clone(),
@@ -439,8 +479,8 @@ async fn deploy_dynamic_plugin(
         plugin_type: Some("dynamic".to_string()),
         description: None,
         endpoints: None,
-        requested_scopes: None,
-        granted_scopes: None,
+        requested_scopes: Some(requested_scopes),
+        granted_scopes: Some(granted_scopes),
         settings: None,
         enabled: Some(true),
         env: Some(cfg.env.clone()),
