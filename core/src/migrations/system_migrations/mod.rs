@@ -26,6 +26,7 @@ pub(crate) mod m00016_system_plugin_flag;
 pub(crate) mod m00017_plugin_db_access;
 pub(crate) mod m00018_versions_created_at;
 pub(crate) mod m00019_version_name_unique;
+pub(crate) mod m00020_activity_log_component;
 
 pub(crate) fn migrations(app_context: AppContext) -> Vec<Box<dyn Migration<Postgres>>> {
     vec_box![
@@ -68,6 +69,7 @@ pub(crate) fn migrations(app_context: AppContext) -> Vec<Box<dyn Migration<Postg
         m00017_plugin_db_access::M0017Migration,
         m00018_versions_created_at::M0018Migration,
         m00019_version_name_unique::M0019Migration,
+        m00020_activity_log_component::M0020Migration,
     ]
 }
 

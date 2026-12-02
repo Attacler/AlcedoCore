@@ -55,6 +55,7 @@ pub async fn record(
     }
 
     let actor_id = actor_id(context);
+    let component = component_for(context);
     // Keep secrets out of the audit metadata (the item snapshot can hold
     // password/key hashes).
     let mut metadata = metadata;
@@ -81,6 +82,7 @@ pub async fn record(
             ))
             .columns([
                 Alias::new("actor_id"),
+                Alias::new("component"),
                 Alias::new("action"),
                 Alias::new("collection_name"),
                 Alias::new("item_id"),
@@ -90,6 +92,7 @@ pub async fn record(
             ])
             .values_panic([
                 uuid_expr(actor_id),
+                Expr::value(component.clone()),
                 Expr::value(action),
                 Expr::value(collection_name.unwrap_or_default()),
                 json_expr(Some(item_id.unwrap_or(Value::Null))),
@@ -103,6 +106,7 @@ pub async fn record(
             .into_table((Alias::new(&schema), Alias::new("alcedocore_system_logs")))
             .columns([
                 Alias::new("actor_id"),
+                Alias::new("component"),
                 Alias::new("action"),
                 Alias::new("target"),
                 Alias::new("description"),
@@ -111,6 +115,7 @@ pub async fn record(
             ])
             .values_panic([
                 uuid_expr(actor_id),
+                Expr::value(component),
                 Expr::value(action),
                 Expr::value(target),
                 text_expr(description),
@@ -207,6 +212,17 @@ pub fn actor_id(context: &AppContext) -> Option<uuid::Uuid> {
     match &context.identity {
         Some(AuthLevel::User(id)) => Some(*id),
         _ => None,
+    }
+}
+
+/// The component that performed the action: `plugin:<slug>` when the request
+/// carried a plugin callback identity, `core` otherwise. Together with
+/// `actor_id` (the user, when the actor is a user) this gives the activity log
+/// two owners.
+pub fn component_for(context: &AppContext) -> String {
+    match &context.identity {
+        Some(AuthLevel::Plugin(identity)) => format!("plugin:{}", identity.slug),
+        _ => "core".to_string(),
     }
 }
 
