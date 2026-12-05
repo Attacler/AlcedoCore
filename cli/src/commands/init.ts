@@ -100,6 +100,10 @@ export const initCommand = new Command("init")
                 copyGitkeep(templatesDir, targetDir, "migrations");
                 copyGitkeep(templatesDir, targetDir, "pages");
                 copyGitkeep(templatesDir, targetDir, "public");
+                copyFile(
+                    path.join(templatesDir, "plugin", "pages", "alcedo-globals.d.ts"),
+                    path.join(targetDir, "pages", "alcedo-globals.d.ts"),
+                );
 
                 if (language == "node") {
                     copyFile(

@@ -2,11 +2,10 @@
 <script setup lang="ts">
 import { ref, onMounted } from 'vue'
 
-// SDK injection: use window.AlcedoSDK (global) or provide/inject pattern
-// To use provide/inject instead:
-//   import { inject } from 'vue'
-//   const sdk = inject('alcedo-sdk')
-const sdk = window.AlcedoSDK
+// Plugin helper: api() calls this plugin's own backend via the /p/{install_id}
+// proxy, core() is an SDK client scoped to the current app/version, go()/pageUrl()
+// navigate between plugin pages inside the admin shell.
+const { api, go, pageUrl } = window.AlcedoPlugin.usePlugin()
 
 const loading = ref(true)
 const data = ref(null)
@@ -14,7 +13,7 @@ const data = ref(null)
 onMounted(async () => {
   try {
     // Replace with your actual API call:
-    // data.value = await sdk.fetch('/api/<%- name %>')
+    // data.value = await api('/api/<%- name %>')
     data.value = { status: 'ready', page: '<%- name %>' }
   } catch (e) {
     console.error('Failed to load page data', e)
