@@ -3,6 +3,7 @@ pub mod auth;
 pub mod collections;
 pub mod dev;
 pub mod developer_keys;
+pub mod devmode;
 pub mod docs;
 pub mod files;
 pub mod health;

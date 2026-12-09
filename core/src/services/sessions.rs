@@ -24,6 +24,30 @@ fn session_key(id: &str) -> String {
     format!("session:{}", id)
 }
 
+fn devmode_key(id: &str) -> String {
+    format!("session_devmode:{}", id)
+}
+
+/// Sets or clears the dev-mode flag for a session. The flag is cache-only and
+/// only ever set through the admin-only `/api/platform/devmode` endpoint.
+pub async fn set_devmode(
+    cache: &SystemCache,
+    id: &str,
+    enable: bool,
+    ttl: Duration,
+) -> Result<(), AlcedoError> {
+    if enable {
+        cache.set_ttl(devmode_key(id), "1".to_string(), ttl).await
+    } else {
+        cache.del(&devmode_key(id)).await
+    }
+}
+
+/// True when the session currently has dev mode enabled.
+pub async fn devmode_enabled(cache: &SystemCache, id: &str) -> bool {
+    matches!(cache.get(&devmode_key(id)).await, Ok(Some(v)) if v == "1")
+}
+
 /// Creates a new session: persists the row and registers the hot cache entry.
 /// If the cache write fails the freshly inserted row is rolled back.
 pub async fn create(
@@ -93,6 +117,7 @@ pub async fn delete(
         .delete_items_by_pks(vec![Value::String(id.to_string())], None)
         .await?;
     state.cache.del(&session_key(id)).await?;
+    state.cache.del(&devmode_key(id)).await?;
     Ok(())
 }
 
@@ -114,6 +139,7 @@ pub async fn delete_all(state: &AppState, user_id: Uuid) -> Result<(), AlcedoErr
     for row in &rows {
         if let Some(id) = row.get("id").and_then(|value| value.as_str()) {
             state.cache.del(&session_key(id)).await?;
+            state.cache.del(&devmode_key(id)).await?;
         }
     }
 
@@ -188,4 +214,25 @@ async fn read_for_user(
     let mut query = Query::default();
     query.sort = vec!["-created_at".to_string()];
     list_query(state, user_id, query).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::services::cache::{SystemCache, in_memory::InMemoryCache};
+
+    #[tokio::test]
+    async fn devmode_flag_roundtrip() {
+        let cache = SystemCache::InMemory(InMemoryCache::new());
+        assert!(!devmode_enabled(&cache, "s1").await);
+        set_devmode(&cache, "s1", true, Duration::from_secs(60))
+            .await
+            .unwrap();
+        assert!(devmode_enabled(&cache, "s1").await);
+        assert!(!devmode_enabled(&cache, "other").await);
+        set_devmode(&cache, "s1", false, Duration::from_secs(60))
+            .await
+            .unwrap();
+        assert!(!devmode_enabled(&cache, "s1").await);
+    }
 }

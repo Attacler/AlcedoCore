@@ -523,12 +523,11 @@ mod tests {
 /// multiple core replicas share the work and events are never dropped.
 pub async fn run_queue_consumer(state: crate::AppState) {
     use apalis::prelude::*;
-    use apalis_postgres::PostgresStorage;
 
     let worker_name = format!("core-{}", uuid::Uuid::new_v4());
     tracing::info!("[EVENTS] apalis queue consumer {worker_name} starting");
 
-    let storage: PostgresStorage<QueuedEvent> = storage(&state.database_pool);
+    let storage = storage(&state.database_pool).with_pubsub();
 
     async fn deliver_job(
         ev: QueuedEvent,

@@ -30,5 +30,6 @@ pub fn platform_controller() -> Router<AppState> {
             "/registries",
             controllers::registries::registries_controller(),
         )
-        .nest("/plugins", controllers::plugins::plugins_controller());
+        .nest("/plugins", controllers::plugins::plugins_controller())
+        .nest("/devmode", controllers::devmode::devmode_controller());
 }

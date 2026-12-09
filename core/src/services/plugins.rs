@@ -389,7 +389,42 @@ impl PluginsService<'_> {
         Ok(())
     }
 
+    /// System plugins are auto-deployed from the manifest and may only be
+    /// disabled, never uninstalled — otherwise they would come back on the
+    /// next start anyway.
+    async fn require_not_system_plugin(&self, plugin_id: i32) -> Result<(), AlcedoError> {
+        let rows = self
+            .read(
+                CATALOG,
+                Query {
+                    fields: vec!["system_plugin".to_string()],
+                    limit: 1,
+                    ..Query::eq("id", Value::from(plugin_id))
+                },
+            )
+            .await?;
+        if rows
+            .first()
+            .map(|r| bool_field(r, "system_plugin"))
+            .unwrap_or(false)
+        {
+            return Err(AlcedoError::Forbidden(
+                "system plugins cannot be uninstalled; disable the install instead".to_string(),
+                0,
+            ));
+        }
+        Ok(())
+    }
+
     pub async fn delete_catalog(&self, slug: &str) -> Result<u64, AlcedoError> {
+        if let Some(row) = self.get_catalog(slug).await? {
+            if bool_field(&row, "system_plugin") {
+                return Err(AlcedoError::Forbidden(
+                    "system plugins cannot be deleted; disable the install instead".to_string(),
+                    0,
+                ));
+            }
+        }
         // Collect install ids first: deleting the catalog row cascades the
         // installs away, and after that there is nothing left to tear down.
         let installs: Vec<i32> = match self.get_catalog(slug).await? {
@@ -605,7 +640,10 @@ impl PluginsService<'_> {
         let mut installs_by_plugin: HashMap<i32, Vec<&Map<String, Value>>> = HashMap::new();
         for install in &all_installs {
             if let Some(plugin_id) = int_field(install, "plugin_id") {
-                installs_by_plugin.entry(plugin_id).or_default().push(install);
+                installs_by_plugin
+                    .entry(plugin_id)
+                    .or_default()
+                    .push(install);
             }
         }
 
@@ -786,7 +824,9 @@ impl PluginsService<'_> {
                     updates.insert("requested_scopes".to_string(), scopes.clone());
                 }
                 if let Some(sp) = input.system_plugin {
-                    updates.insert("system_plugin".to_string(), Value::from(sp));
+                    if sp || !bool_field(&row, "system_plugin") {
+                        updates.insert("system_plugin".to_string(), Value::from(sp));
+                    }
                 }
                 updates.insert("updated_at".to_string(), Value::String(now()));
                 let mut service = ItemsService::new(self.app_state, &context, &catalog_collection);
@@ -1196,6 +1236,7 @@ impl PluginsService<'_> {
         plugin_id: i32,
         app_version_id: i32,
     ) -> Result<(), AlcedoError> {
+        self.require_not_system_plugin(plugin_id).await?;
         let install = self.require_install(plugin_id, app_version_id).await?;
         let install_id = int_field(&install, "id").unwrap_or_default();
         let context = Self::system_context();
@@ -1347,6 +1388,8 @@ impl PluginsService<'_> {
 
     pub async fn delete_install_by_id(&self, install_id: i64) -> Result<(), AlcedoError> {
         let install = self.require_install_by_id(install_id).await?;
+        self.require_not_system_plugin(int_field(&install, "plugin_id").unwrap_or_default())
+            .await?;
         let app_version_id = int_field(&install, "app_version_id");
         let context = Self::system_context();
         let collection = INSTALLS.to_string();

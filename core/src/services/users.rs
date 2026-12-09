@@ -147,6 +147,12 @@ impl UsersService<'_> {
 
         if let Some(is_admin) = is_admin {
             self.sync_admin_roles(id, is_admin).await?;
+            crate::services::permissions::cache::invalidate_identity(
+                self.app_state,
+                "alcedocore",
+                Some(id),
+            )
+            .await;
         }
 
         service
