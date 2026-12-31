@@ -155,6 +155,12 @@ async fn main() -> Result<()> {
 
     services::system_plugins::bootstrap(&state).await;
 
+    // Converge the platform with the DB: every enabled dynamic install should
+    // have a live deployment. The manifest bootstrap above covers system
+    // plugins; this sweep catches normal (app-scoped) installs and anything
+    // the bootstrap could not bring up.
+    services::plugins::ensure_running_installs(&state).await;
+
     AuthService::new(&state, &AppContext::system(RequestSource::API))
         .ensure_root_developer_token()
         .await?;
