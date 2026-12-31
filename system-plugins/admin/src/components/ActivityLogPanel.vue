@@ -27,6 +27,15 @@ function actorLabel(actorId: string | null | undefined): string {
     return usersById.value.get(actorId) ?? actorId;
 }
 
+function componentLabel(component: string | null | undefined): string {
+    const c = component || "core";
+    if (c.startsWith("plugin:")) {
+        const name = c.slice("plugin:".length);
+        return name.charAt(0).toUpperCase() + name.slice(1);
+    }
+    return c.charAt(0).toUpperCase() + c.slice(1);
+}
+
 onMounted(() => {
     if (usersStore.users.length === 0 && !usersStore.loading)
         usersStore.fetchUsers();
@@ -49,7 +58,7 @@ function onRowClick(event: { data: ActivityLogEntry }) {
     >
         <div class="flex items-center gap-2 mb-2">
             <span class="pi pi-exclamation-circle text-lg"></span>
-            <span class="font-medium">Failed to load activity logs</span>
+            <span class="font-medium">Failed to load activity logs!</span>
         </div>
         <p class="text-sm mb-3">{{ store.error }}</p>
         <Button
@@ -109,6 +118,29 @@ function onRowClick(event: { data: ActivityLogEntry }) {
                     <span :title="data.actor_id || ''">{{
                         actorLabel(data.actor_id)
                     }}</span>
+                </template>
+            </Column>
+            <Column field="component" header="Component">
+                <template #body="{ data }">
+                    <Tag
+                        :value="componentLabel(data.component)"
+                        :severity="
+                            (data.component || '').startsWith('plugin:')
+                                ? 'info'
+                                : 'contrast'
+                        "
+                    >
+                        <template #icon>
+                            <i
+                                :class="
+                                    (data.component || '').startsWith('plugin:')
+                                        ? 'pi pi-puzzle-piece'
+                                        : 'pi pi-cog'
+                                "
+                                style="margin-right: 0.25rem"
+                            ></i>
+                        </template>
+                    </Tag>
                 </template>
             </Column>
             <template v-if="props.tab === 'items'">
