@@ -1,9 +1,9 @@
+use crate::utils::sql;
 use std::sync::Arc;
 
 use sqlx::{Pool, Postgres};
-use sqlx_migrator::Info;
 use sqlx_migrator::migration::Migration;
-use sqlx_migrator::{Migrate, Migrator, Plan, vec_box};
+use sqlx_migrator::{Dialect, Migrator, Plan, vec_box};
 
 use crate::services::context::{AppContext, RequestSource};
 
@@ -26,6 +26,7 @@ pub(crate) mod m00016_system_plugin_flag;
 pub(crate) mod m00017_plugin_db_access;
 pub(crate) mod m00018_versions_created_at;
 pub(crate) mod m00019_version_name_unique;
+pub(crate) mod m00020_activity_log_component;
 
 pub(crate) fn migrations(app_context: AppContext) -> Vec<Box<dyn Migration<Postgres>>> {
     vec_box![
@@ -68,14 +69,16 @@ pub(crate) fn migrations(app_context: AppContext) -> Vec<Box<dyn Migration<Postg
         m00017_plugin_db_access::M0017Migration,
         m00018_versions_created_at::M0018Migration,
         m00019_version_name_unique::M0019Migration,
+        m00020_activity_log_component::M0020Migration,
     ]
 }
 
 pub async fn run_system_migrations(database_pool: &Pool<Postgres>) {
-    let mut migrator = Migrator::default().set_schema("alcedocore").unwrap();
+    let mut migrator =
+        Migrator::new(Dialect::postgres_with(None, Some("alcedocore")).unwrap());
     let app_context = AppContext::system(RequestSource::Migration);
 
-    sqlx::query(&format!(
+    sql::query(&format!(
         "CREATE SCHEMA IF NOT EXISTS {}",
         app_context.schema_name()
     ))
@@ -86,7 +89,7 @@ pub async fn run_system_migrations(database_pool: &Pool<Postgres>) {
     // CREATE SCHEMA grants USAGE+CREATE to PUBLIC by default; the global schema
     // holds users and password hashes, so lock it down. The core connects as a
     // superuser and is unaffected.
-    sqlx::query(&format!(
+    sql::query(&format!(
         "REVOKE ALL ON SCHEMA {} FROM PUBLIC",
         app_context.schema_name()
     ))

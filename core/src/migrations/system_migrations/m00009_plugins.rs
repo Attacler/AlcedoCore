@@ -1,3 +1,4 @@
+use crate::utils::sql;
 use futures::FutureExt;
 use sea_query::{Alias, Expr, ForeignKey, ForeignKeyAction};
 use sqlx::{PgConnection, Postgres};
@@ -83,7 +84,7 @@ impl Operation<Postgres> for M0009Operation {
                         )
                         .await?;
 
-                    sqlx::query(
+                    sql::query(
                         "CREATE UNIQUE INDEX IF NOT EXISTS uq_alcedocore_plugins_slug \
                          ON alcedocore.alcedocore_plugins(slug)",
                     )
@@ -172,7 +173,7 @@ impl Operation<Postgres> for M0009Operation {
                         )
                         .await?;
 
-                    sqlx::query(
+                    sql::query(
                         "CREATE UNIQUE INDEX IF NOT EXISTS uq_alcedocore_plugins_installs \
                          ON alcedocore.alcedocore_plugins_installs(plugin_id, app_version_id)",
                     )
@@ -190,7 +191,7 @@ impl Operation<Postgres> for M0009Operation {
 
     async fn down(&self, connection: &mut PgConnection) -> Result<(), Error> {
         for table in ["alcedocore_plugins_installs", "alcedocore_plugins"] {
-            sqlx::query(&format!(
+            sql::query(&format!(
                 "DROP TABLE IF EXISTS alcedocore.{table} CASCADE;"
             ))
             .execute(&mut *connection)
@@ -215,7 +216,9 @@ impl Migration<Postgres> for M0009Migration {
     }
 
     fn parents(&self) -> Vec<Box<dyn Migration<Postgres>>> {
-        vec![]
+        vec![Box::new(super::m00008_registries::M0008Migration {
+            app_context: self.app_context.clone(),
+        })]
     }
 
     fn operations(&self) -> Vec<Box<dyn Operation<Postgres>>> {

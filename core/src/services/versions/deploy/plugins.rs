@@ -2,6 +2,7 @@
 //! version to production (install ids remapped to production's app-version
 //! ids, route mappings remapped to the new install ids).
 
+use crate::utils::sql;
 use std::collections::HashMap;
 
 use serde_json::{Value, json};
@@ -41,7 +42,7 @@ impl VersionsService<'_> {
         if av_ids.is_empty() {
             return Ok(Vec::new());
         }
-        let installs = sqlx::query(
+        let installs = sql::query(
             "SELECT * FROM alcedocore.alcedocore_plugins_installs WHERE app_version_id = ANY($1) ORDER BY id",
         )
         .bind(&av_ids)
@@ -94,7 +95,7 @@ impl VersionsService<'_> {
                 .map(|c| format!("{} = EXCLUDED.{}", qident(c), qident(c)))
                 .collect::<Vec<_>>()
                 .join(", ");
-            sqlx::query(&format!(
+            sql::query(&format!(
                 "INSERT INTO alcedocore.alcedocore_plugins ({cols}) \
                  SELECT {cols} FROM alcedocore.alcedocore_plugins WHERE id = $1 \
                  ON CONFLICT (slug) DO UPDATE SET {set_clause}",
@@ -105,7 +106,7 @@ impl VersionsService<'_> {
 
             // Install row with remapped app_version_id — deduplicated on
             // (plugin_id, app_version_id) so re-deploys don't duplicate.
-            let existing: Option<(i32, String)> = sqlx::query_as(
+            let existing: Option<(i32, String)> = sql::query_as(
                 "SELECT id, plugin_version FROM alcedocore.alcedocore_plugins_installs \
                  WHERE plugin_id = $1 AND app_version_id = $2",
             )
@@ -118,7 +119,7 @@ impl VersionsService<'_> {
                 Some((id, prod_version)) => {
                     // Re-deploy: the version wins on the install's mutable
                     // fields; a changed plugin_version re-provisions the runtime.
-                    sqlx::query(
+                    sql::query(
                         "UPDATE alcedocore.alcedocore_plugins_installs \
                          SET plugin_version = $3, settings = $4, granted_scopes = $5, enabled = $6, \
                              updated_at = now() \
@@ -140,7 +141,7 @@ impl VersionsService<'_> {
                         .map(|c| qident(c))
                         .collect::<Vec<_>>()
                         .join(", ");
-                    let id: i32 = sqlx::query_scalar(&format!(
+                    let id: i32 = sql::query_scalar(&format!(
                         "INSERT INTO alcedocore.alcedocore_plugins_installs ({cols}, app_version_id) \
                          SELECT {cols}, $2 FROM alcedocore.alcedocore_plugins_installs WHERE id = $1 \
                          RETURNING id",
@@ -182,7 +183,7 @@ impl VersionsService<'_> {
         // remapped" means remapping the existing row in place.
         let old_ids: Vec<i32> = install_map.keys().copied().collect();
         if !old_ids.is_empty() {
-            let mappings = sqlx::query(
+            let mappings = sql::query(
                 "SELECT * FROM alcedocore.alcedocore_route_mappings WHERE install_id = ANY($1) ORDER BY id",
             )
             .bind(&old_ids)
@@ -199,7 +200,7 @@ impl VersionsService<'_> {
                 // ON CONFLICT (domain, path_prefix) never matches a NULL domain
                 // (NULLs are distinct in unique indexes), so remove a
                 // conflicting mapping with an explicit delete before remapping.
-                sqlx::query(
+                sql::query(
                     "DELETE FROM alcedocore.alcedocore_route_mappings \
                      WHERE domain IS NOT DISTINCT FROM $1 AND path_prefix IS NOT DISTINCT FROM $2 \
                        AND id <> $3",
@@ -209,7 +210,7 @@ impl VersionsService<'_> {
                 .bind(old_rm_id)
                 .execute(&mut *tx)
                 .await?;
-                sqlx::query(
+                sql::query(
                     "UPDATE alcedocore.alcedocore_route_mappings SET install_id = $2 WHERE id = $1",
                 )
                 .bind(old_rm_id)
@@ -226,7 +227,7 @@ impl VersionsService<'_> {
         // Runtime provisioning / cache invalidation, after the row
         // transaction committed (these do not participate in it).
         for (old_id, new_id, plugin_id, prod_app_version_id) in to_provision {
-            let row = sqlx::query(
+            let row = sql::query(
                 "SELECT * FROM alcedocore.alcedocore_plugins_installs WHERE id = $1",
             )
             .bind(old_id)
@@ -259,7 +260,7 @@ impl VersionsService<'_> {
         let pool = &*state.database_pool;
         let plugin_version: String = version_install.get("plugin_version");
 
-        let catalog = sqlx::query(
+        let catalog = sql::query(
             "SELECT slug, image FROM alcedocore.alcedocore_plugins WHERE id = $1",
         )
         .bind(plugin_id)
@@ -358,7 +359,7 @@ impl VersionsService<'_> {
             .platform
             .deploy(&slug, &plugin_version, &image, env, Some(install_id))
             .await?;
-        sqlx::query(
+        sql::query(
             "UPDATE alcedocore.alcedocore_plugins_installs \
              SET deployment_id = $2, updated_at = now() WHERE id = $1",
         )

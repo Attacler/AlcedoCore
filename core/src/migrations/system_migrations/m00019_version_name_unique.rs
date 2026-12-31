@@ -1,3 +1,4 @@
+use crate::utils::sql;
 use sqlx::{PgConnection, Postgres};
 use sqlx_migrator::error::Error;
 use sqlx_migrator::migration::Migration;
@@ -13,7 +14,7 @@ pub(crate) struct M0019Operation;
 #[async_trait::async_trait]
 impl Operation<Postgres> for M0019Operation {
     async fn up(&self, connection: &mut PgConnection) -> Result<(), Error> {
-        sqlx::query(
+        sql::query(
             "CREATE UNIQUE INDEX IF NOT EXISTS alcedocore_versions_version_name_key \
              ON alcedocore.alcedocore_versions (version_name);",
         )
@@ -23,7 +24,7 @@ impl Operation<Postgres> for M0019Operation {
     }
 
     async fn down(&self, connection: &mut PgConnection) -> Result<(), Error> {
-        sqlx::query(
+        sql::query(
             "DROP INDEX IF EXISTS alcedocore.alcedocore_versions_version_name_key;",
         )
         .execute(&mut *connection)

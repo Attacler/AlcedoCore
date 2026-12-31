@@ -4,8 +4,8 @@ use utoipa::OpenApi;
 use crate::AppState;
 use crate::controllers::items::DocsItemFilter;
 use crate::controllers::{
-    apps, auth, collections, dev, developer_keys, files, health, items, kv, logs, menus, plugins,
-    policies, registries, roles, route_mappings, sessions, settings, users, versions,
+    apps, auth, collections, dev, developer_keys, devmode, files, health, items, kv, logs, menus,
+    plugins, policies, registries, roles, route_mappings, sessions, settings, users, versions,
 };
 use crate::services::menus::{MenuItemInput, MenuSectionInput};
 
@@ -115,6 +115,7 @@ use crate::services::menus::{MenuItemInput, MenuSectionInput};
         developer_keys::delete_key,
         // Dev
         dev::request_id,
+        devmode::set_devmode,
         // Registries
         registries::list_registries,
         registries::get_registry,
@@ -284,6 +285,8 @@ use crate::services::menus::{MenuItemInput, MenuSectionInput};
             developer_keys::CreateDeveloperKeyRequest,
             dev::RequestIdPayload,
             dev::RequestIdResponse,
+            devmode::DevModeRequest,
+            devmode::DevModeResponse,
             registries::RegistryResponse,
             registries::ListRegistriesResponse,
             registries::CreateRegistryRequest,

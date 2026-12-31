@@ -15,6 +15,7 @@
 //! safe choice. Session entries (`auth:sessions:*`) are only dropped when the
 //! write can change role membership or the app-admin verdict.
 
+use crate::utils::sql;
 use std::sync::Arc;
 
 use crate::AppState;
@@ -118,7 +119,7 @@ mod tests {
     }
 
     async fn schema_seeded(state: &AppState) -> bool {
-        sqlx::query_scalar(
+        sql::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM information_schema.tables \
              WHERE table_schema = $1 AND table_name = 'alcedocore_roles')",
         )
@@ -185,7 +186,7 @@ mod tests {
         assert!(!present(&state, &sessions).await, "sessions must be purged");
         assert!(!present(&state, &rules).await, "rules must be purged");
 
-        sqlx::query(&format!(
+        sql::query(&format!(
             "DELETE FROM \"{SCHEMA}\".alcedocore_roles WHERE id = $1"
         ))
         .bind(role_id)
@@ -209,7 +210,7 @@ mod tests {
         // valid foreign keys.
         let user_id = Uuid::new_v4();
         let role_id = Uuid::new_v4();
-        sqlx::query(
+        sql::query(
             "INSERT INTO alcedocore.alcedocore_users (id, email, password_hash, is_admin) \
              VALUES ($1, $2, 'x', false)",
         )
@@ -218,7 +219,7 @@ mod tests {
         .execute(&*state.database_pool)
         .await
         .unwrap();
-        sqlx::query(&format!(
+        sql::query(&format!(
             "INSERT INTO \"{SCHEMA}\".alcedocore_roles (id, name, description, is_system) \
              VALUES ($1, $2, '', false)"
         ))
@@ -251,21 +252,21 @@ mod tests {
         assert!(!present(&state, &sessions).await, "sessions must be purged");
         assert!(present(&state, &rules).await, "rules must be left intact");
 
-        sqlx::query(&format!(
+        sql::query(&format!(
             "DELETE FROM \"{SCHEMA}\".alcedocore_user_roles WHERE role_id = $1"
         ))
         .bind(role_id)
         .execute(&*state.database_pool)
         .await
         .unwrap();
-        sqlx::query(&format!(
+        sql::query(&format!(
             "DELETE FROM \"{SCHEMA}\".alcedocore_roles WHERE id = $1"
         ))
         .bind(role_id)
         .execute(&*state.database_pool)
         .await
         .unwrap();
-        sqlx::query("DELETE FROM alcedocore.alcedocore_users WHERE id = $1")
+        sql::query("DELETE FROM alcedocore.alcedocore_users WHERE id = $1")
             .bind(user_id)
             .execute(&*state.database_pool)
             .await
@@ -316,7 +317,7 @@ mod tests {
         assert!(!present(&state, &sessions).await, "sessions must be purged");
         assert!(!present(&state, &rules).await, "rules must be purged");
 
-        sqlx::query(&format!("DELETE FROM \"{SCHEMA}\".alcedocore_roles WHERE id = $1"))
+        sql::query(&format!("DELETE FROM \"{SCHEMA}\".alcedocore_roles WHERE id = $1"))
             .bind(role_id)
             .execute(&*state.database_pool)
             .await

@@ -41,7 +41,10 @@ pub struct MatchResult {
 }
 
 /// Reserved path prefixes that can never be used as alias prefixes.
-const RESERVED_PREFIXES: &[&str] = &["api", "p", "health"];
+// `api` is not reserved: plugin route aliases may live under `/api/*`;
+// explicit core routes still match before the alias fallback, so only
+// unmatched `/api/*` paths can be claimed by an alias.
+const RESERVED_PREFIXES: &[&str] = &["p", "health"];
 
 /// Normalize a domain: lowercase, strip trailing dot, strip port if present.
 pub fn normalize_domain(domain: &str) -> Option<String> {

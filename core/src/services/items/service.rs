@@ -1,3 +1,4 @@
+use crate::utils::sql;
 use sea_query::{Alias, Expr, PostgresQueryBuilder, SimpleExpr};
 use serde_json::{Map, Value};
 use sqlx::{Postgres, Row, Transaction};
@@ -754,7 +755,21 @@ impl ItemsService<'_> {
         // per chunk of pks instead of one UPDATE per row.
         let mut update_items: Vec<String> = vec![];
         if !get_pks.is_empty() {
-            let set_exprs = self.generate_update_set_exprs(&before.payload).await?;
+            let mut set_exprs = self.generate_update_set_exprs(&before.payload).await?;
+            // Bump updated_at on every write when the target table actually
+            // has that column (framework tables like alcedocore_developer_api_keys
+            // don't) and the payload doesn't set it explicitly.
+            let has_updated_at = {
+                let schema = self.app_state.database_schema.read().await;
+                schema.columns.iter().any(|col| {
+                    &col.table == self.collection
+                        && col.name == "updated_at"
+                        && col.schema == self.app_context.schema_name()
+                })
+            };
+            if has_updated_at && !before.payload.contains_key("updated_at") {
+                set_exprs.push(("updated_at".to_string(), Expr::cust("NOW()")));
+            }
 
             // Validate every pk up front (same error the per-row builder
             // produced) so a bad value aborts before any UPDATE runs.
@@ -1100,7 +1115,7 @@ impl ItemsService<'_> {
 
         let mut total_deleted = 0;
         for chunk in pk_binds.chunks(DELETE_CHUNK) {
-            let insert = sqlx::query(&query).bind(chunk.to_vec()).execute(&mut **tx).await;
+            let insert = sql::query(&query).bind(chunk.to_vec()).execute(&mut **tx).await;
             let result = match insert {
                 Err(e) => {
                     let e = process_query_error_response(e, &query);
@@ -1357,7 +1372,7 @@ mod after_commit_tests {
     async fn deferred_create_preserves_payload_and_fires_after_commit() {
         let state = crate::utils::test_utils::get_app_state().await;
 
-        let seeded: bool = sqlx::query_scalar(
+        let seeded: bool = sql::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM information_schema.tables \
              WHERE table_schema = $1 AND table_name = 'alcedocore_roles')",
         )
@@ -1429,7 +1444,7 @@ mod after_commit_tests {
         );
         drop(captured);
 
-        sqlx::query(&format!(
+        sql::query(&format!(
             "DELETE FROM \"{SCHEMA}\".alcedocore_roles WHERE id = $1"
         ))
         .bind(role_id)
@@ -1444,7 +1459,7 @@ mod after_commit_tests {
     async fn dropped_guard_discards_events_and_rolls_back() {
         let state = crate::utils::test_utils::get_app_state().await;
 
-        let seeded: bool = sqlx::query_scalar(
+        let seeded: bool = sql::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM information_schema.tables \
              WHERE table_schema = $1 AND table_name = 'alcedocore_roles')",
         )
@@ -1501,7 +1516,7 @@ mod after_commit_tests {
             "a dropped guard must not dispatch its deferred events"
         );
 
-        let exists: bool = sqlx::query_scalar(&format!(
+        let exists: bool = sql::query_scalar(&format!(
             "SELECT EXISTS(SELECT 1 FROM \"{SCHEMA}\".alcedocore_roles WHERE id = $1)"
         ))
         .bind(role_id)

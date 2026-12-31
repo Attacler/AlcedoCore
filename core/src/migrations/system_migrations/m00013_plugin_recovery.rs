@@ -1,7 +1,10 @@
+use crate::utils::sql;
 use sqlx::{PgConnection, Postgres};
 use sqlx_migrator::error::Error;
 use sqlx_migrator::migration::Migration;
 use sqlx_migrator::operation::Operation;
+
+use crate::services::context::{AppContext, RequestSource};
 
 /// Crash recovery state for plugin installs.
 ///
@@ -13,7 +16,7 @@ pub(crate) struct M0013Operation;
 #[async_trait::async_trait]
 impl Operation<Postgres> for M0013Operation {
     async fn up(&self, connection: &mut PgConnection) -> Result<(), Error> {
-        sqlx::query(
+        sql::query(
             "CREATE TABLE IF NOT EXISTS alcedocore.alcedocore_plugin_recovery (\
              install_id bigint PRIMARY KEY \
                  REFERENCES alcedocore.alcedocore_plugins_installs(id) ON DELETE CASCADE,\
@@ -31,7 +34,7 @@ impl Operation<Postgres> for M0013Operation {
     }
 
     async fn down(&self, connection: &mut PgConnection) -> Result<(), Error> {
-        sqlx::query("DROP TABLE IF EXISTS alcedocore.alcedocore_plugin_recovery CASCADE;")
+        sql::query("DROP TABLE IF EXISTS alcedocore.alcedocore_plugin_recovery CASCADE;")
             .execute(&mut *connection)
             .await?;
         Ok(())
@@ -50,7 +53,9 @@ impl Migration<Postgres> for M0013Migration {
     }
 
     fn parents(&self) -> Vec<Box<dyn Migration<Postgres>>> {
-        vec![]
+        vec![Box::new(super::m00012_route_mappings::M0012Migration {
+            app_context: AppContext::system(RequestSource::Migration),
+        })]
     }
 
     fn operations(&self) -> Vec<Box<dyn Operation<Postgres>>> {

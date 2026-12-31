@@ -1,3 +1,4 @@
+use crate::utils::sql;
 use sea_query::{Alias, Expr, Index};
 use sqlx::{PgConnection, Postgres};
 use sqlx_migrator::error::Error;
@@ -126,7 +127,7 @@ impl Operation<Postgres> for M0016Operation {
                    FOREIGN KEY (file_id) REFERENCES {schema}.alcedocore_file_metadata(id) ON DELETE CASCADE"#
             ),
         ] {
-            sqlx::query(&sql).execute(&mut *connection).await?;
+            sql::query(&sql).execute(&mut *connection).await?;
         }
 
         Ok(())
@@ -139,7 +140,7 @@ impl Operation<Postgres> for M0016Operation {
             "alcedocore_file_metadata",
             "alcedocore_file_folders",
         ] {
-            sqlx::query(&format!(
+            sql::query(&format!(
                 r#"DROP TABLE IF EXISTS {schema}."{table}" CASCADE;"#
             ))
             .execute(&mut *connection)

@@ -1,6 +1,6 @@
 {
     "name": "admin",
-    "version": "0.0.1-rc2",
+    "version": "0.0.1-rc4",
     "display_name": "System Admin",
     "description": "Admin dashboard for managing plugins, viewing system health, and monitoring deployments",
     "public_folder": "public",

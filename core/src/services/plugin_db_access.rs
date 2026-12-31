@@ -1,3 +1,4 @@
+use crate::utils::sql;
 use std::collections::HashMap;
 
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
@@ -25,7 +26,7 @@ pub async fn get_install_db_access(
     pool: &Pool<Postgres>,
     install_id: i64,
 ) -> Result<Option<InstallDbAccess>, AlcedoError> {
-    let row = sqlx::query(&format!(
+    let row = sql::query(&format!(
         "SELECT install_id, schema_name, role_name, password_enc \
          FROM {DB_ACCESS_TABLE} WHERE install_id = $1"
     ))
@@ -61,13 +62,13 @@ pub async fn ensure_install_db_access(
     let password_enc = encryption::encrypt_with(&password, encryption::get_plugin_access_key()?)?;
 
     let mut tx = pool.begin().await?;
-    sqlx::query(&format!("CREATE SCHEMA IF NOT EXISTS \"{schema}\""))
+    sql::query(&format!("CREATE SCHEMA IF NOT EXISTS \"{schema}\""))
         .execute(&mut *tx)
         .await?;
-    sqlx::query(&format!("REVOKE ALL ON SCHEMA \"{schema}\" FROM PUBLIC"))
+    sql::query(&format!("REVOKE ALL ON SCHEMA \"{schema}\" FROM PUBLIC"))
         .execute(&mut *tx)
         .await?;
-    sqlx::query(&format!(
+    sql::query(&format!(
         "DO $$ BEGIN \
          IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '{role}') THEN \
          CREATE ROLE \"{role}\" LOGIN PASSWORD '{password}'; \
@@ -77,42 +78,42 @@ pub async fn ensure_install_db_access(
     .await?;
     // Re-set the password unconditionally: if the role outlived a previous
     // access row, the stored credential must match the role.
-    sqlx::query(&format!(
+    sql::query(&format!(
         "ALTER ROLE \"{role}\" LOGIN PASSWORD '{password}'"
     ))
     .execute(&mut *tx)
     .await?;
     // ALL = USAGE + CREATE: the plugin creates its own tables at runtime.
-    sqlx::query(&format!("GRANT ALL ON SCHEMA \"{schema}\" TO \"{role}\""))
+    sql::query(&format!("GRANT ALL ON SCHEMA \"{schema}\" TO \"{role}\""))
         .execute(&mut *tx)
         .await?;
-    sqlx::query(&format!(
+    sql::query(&format!(
         "GRANT ALL ON ALL TABLES IN SCHEMA \"{schema}\" TO \"{role}\""
     ))
     .execute(&mut *tx)
     .await?;
-    sqlx::query(&format!(
+    sql::query(&format!(
         "GRANT ALL ON ALL SEQUENCES IN SCHEMA \"{schema}\" TO \"{role}\""
     ))
     .execute(&mut *tx)
     .await?;
     // Tables the plugin's own migrations create later.
-    sqlx::query(&format!(
+    sql::query(&format!(
         "ALTER DEFAULT PRIVILEGES IN SCHEMA \"{schema}\" GRANT ALL ON TABLES TO \"{role}\""
     ))
     .execute(&mut *tx)
     .await?;
-    sqlx::query(&format!(
+    sql::query(&format!(
         "ALTER DEFAULT PRIVILEGES IN SCHEMA \"{schema}\" GRANT ALL ON SEQUENCES TO \"{role}\""
     ))
     .execute(&mut *tx)
     .await?;
-    sqlx::query(&format!(
+    sql::query(&format!(
         "ALTER ROLE \"{role}\" SET search_path = '{schema}'"
     ))
     .execute(&mut *tx)
     .await?;
-    sqlx::query(&format!(
+    sql::query(&format!(
         "INSERT INTO {DB_ACCESS_TABLE} (install_id, schema_name, role_name, password_enc) \
          VALUES ($1, $2, $3, $4) \
          ON CONFLICT (install_id) DO UPDATE SET \
@@ -145,13 +146,13 @@ pub async fn drop_install_db_access(
     let schema = plugin_schema_name(install_id);
     let role = plugin_role_name(install_id);
     let mut tx = pool.begin().await?;
-    sqlx::query(&format!("DROP SCHEMA IF EXISTS \"{schema}\" CASCADE"))
+    sql::query(&format!("DROP SCHEMA IF EXISTS \"{schema}\" CASCADE"))
         .execute(&mut *tx)
         .await?;
-    sqlx::query(&format!("DROP OWNED BY \"{role}\""))
+    sql::query(&format!("DROP OWNED BY \"{role}\""))
         .execute(&mut *tx)
         .await?;
-    sqlx::query(&format!("DROP ROLE IF EXISTS \"{role}\""))
+    sql::query(&format!("DROP ROLE IF EXISTS \"{role}\""))
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
@@ -333,17 +334,17 @@ mod tests {
     async fn cleanup_install(state: &AppState, registry_id: i64, plugin_id: i64, install_id: i64) {
         let pool = &*state.database_pool;
         let _ = drop_install_db_access(pool, install_id).await;
-        sqlx::query("DELETE FROM alcedocore.alcedocore_plugins_installs WHERE id = $1")
+        sql::query("DELETE FROM alcedocore.alcedocore_plugins_installs WHERE id = $1")
             .bind(install_id)
             .execute(pool)
             .await
             .unwrap();
-        sqlx::query("DELETE FROM alcedocore.alcedocore_plugins WHERE id = $1")
+        sql::query("DELETE FROM alcedocore.alcedocore_plugins WHERE id = $1")
             .bind(plugin_id)
             .execute(pool)
             .await
             .unwrap();
-        sqlx::query("DELETE FROM alcedocore.alcedocore_registries WHERE id = $1")
+        sql::query("DELETE FROM alcedocore.alcedocore_registries WHERE id = $1")
             .bind(registry_id)
             .execute(pool)
             .await
@@ -389,11 +390,11 @@ mod tests {
             .unwrap();
 
         // search_path is pinned to the install schema: unqualified DDL lands there.
-        sqlx::query("CREATE TABLE probe (id serial PRIMARY KEY, v text)")
+        sql::query("CREATE TABLE probe (id serial PRIMARY KEY, v text)")
             .execute(&scoped_pool)
             .await
             .unwrap();
-        let in_schema: bool = sqlx::query_scalar(
+        let in_schema: bool = sql::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM information_schema.tables \
              WHERE table_schema = $1 AND table_name = 'probe')",
         )
@@ -402,13 +403,13 @@ mod tests {
         .await
         .unwrap();
         assert!(in_schema, "role must create tables in its own schema");
-        sqlx::query("INSERT INTO probe (v) VALUES ('x')")
+        sql::query("INSERT INTO probe (v) VALUES ('x')")
             .execute(&scoped_pool)
             .await
             .unwrap();
 
         // The global schema and app schemas are unreachable.
-        let err = sqlx::query("SELECT * FROM alcedocore.alcedocore_users LIMIT 1")
+        let err = sql::query("SELECT * FROM alcedocore.alcedocore_users LIMIT 1")
             .fetch_one(&scoped_pool)
             .await
             .unwrap_err();
@@ -416,7 +417,7 @@ mod tests {
             err.to_string().contains("permission denied"),
             "global schema must be denied, got: {err}"
         );
-        let err = sqlx::query("SELECT * FROM crm010production.contacts LIMIT 1")
+        let err = sql::query("SELECT * FROM crm010production.contacts LIMIT 1")
             .fetch_one(&scoped_pool)
             .await
             .unwrap_err();
@@ -429,7 +430,7 @@ mod tests {
         scoped_pool.close().await;
         drop_install_db_access(pool, install_id).await.unwrap();
 
-        let schema_gone: bool = sqlx::query_scalar(
+        let schema_gone: bool = sql::query_scalar(
             "SELECT NOT EXISTS(SELECT 1 FROM information_schema.schemata WHERE schema_name = $1)",
         )
         .bind(&schema)
@@ -438,7 +439,7 @@ mod tests {
         .unwrap();
         assert!(schema_gone);
         let role_gone: bool =
-            sqlx::query_scalar("SELECT NOT EXISTS(SELECT 1 FROM pg_roles WHERE rolname = $1)")
+            sql::query_scalar("SELECT NOT EXISTS(SELECT 1 FROM pg_roles WHERE rolname = $1)")
                 .bind(&role)
                 .fetch_one(pool)
                 .await
@@ -484,7 +485,7 @@ mod tests {
         assert!(again.applied.is_empty() && again.errors.is_empty());
 
         // The table landed in the install schema, not public.
-        let in_schema: bool = sqlx::query_scalar(
+        let in_schema: bool = sql::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM information_schema.tables \
              WHERE table_schema = $1 AND table_name = 'mig_probe')",
         )
@@ -504,16 +505,16 @@ mod tests {
             .connect(&scoped)
             .await
             .unwrap();
-        let n: i64 = sqlx::query_scalar("SELECT count(*) FROM mig_probe")
+        let n: i64 = sql::query_scalar("SELECT count(*) FROM mig_probe")
             .fetch_one(&scoped_pool)
             .await
             .unwrap();
         assert_eq!(n, 2);
-        sqlx::query("INSERT INTO mig_probe (v) VALUES ('c')")
+        sql::query("INSERT INTO mig_probe (v) VALUES ('c')")
             .execute(&scoped_pool)
             .await
             .unwrap();
-        let denied = sqlx::query("SELECT * FROM alcedocore.alcedocore_users LIMIT 1")
+        let denied = sql::query("SELECT * FROM alcedocore.alcedocore_users LIMIT 1")
             .fetch_one(&scoped_pool)
             .await
             .unwrap_err()
@@ -524,7 +525,7 @@ mod tests {
         // Rollback drops the table and removes the schema_migrations row.
         let rolled = engine.rollback_to("0").await.unwrap();
         assert_eq!(rolled, vec!["001".to_string()]);
-        let gone: bool = sqlx::query_scalar(
+        let gone: bool = sql::query_scalar(
             "SELECT NOT EXISTS(SELECT 1 FROM information_schema.tables \
              WHERE table_schema = $1 AND table_name = 'mig_probe')",
         )
@@ -533,7 +534,7 @@ mod tests {
         .await
         .unwrap();
         assert!(gone);
-        let remaining: i64 = sqlx::query_scalar(&format!(
+        let remaining: i64 = sql::query_scalar(&format!(
             "SELECT count(*) FROM \"{schema}\".schema_migrations"
         ))
         .fetch_one(pool)

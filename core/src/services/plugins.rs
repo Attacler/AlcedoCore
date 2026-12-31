@@ -1,3 +1,4 @@
+use crate::utils::sql;
 use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
@@ -13,7 +14,10 @@ use crate::{
         context::{AppContext, RequestSource},
         encryption,
         errors::AlcedoError,
-        items::{query::Query, service::ItemsService},
+        items::{
+            query::{Comparison, FieldFilter, FieldValue, Filter, LogicOp, Query},
+            service::ItemsService,
+        },
         plugin_migrations::{PluginMigrationEngine, plugin_role_name, plugin_schema_name},
         plugin_platform::ResourceLimits,
         registry_client,
@@ -173,7 +177,7 @@ fn normalize_pages(pages: &Value) -> Value {
                         .to_string(),
                 ),
             );
-            for key in ["icon", "sidebar"] {
+            for key in ["icon", "sidebar", "settings_page", "fullpage"] {
                 if let Some(value) = page.get(key) {
                     out.insert(key.to_string(), value.clone());
                 }
@@ -385,7 +389,42 @@ impl PluginsService<'_> {
         Ok(())
     }
 
+    /// System plugins are auto-deployed from the manifest and may only be
+    /// disabled, never uninstalled — otherwise they would come back on the
+    /// next start anyway.
+    async fn require_not_system_plugin(&self, plugin_id: i32) -> Result<(), AlcedoError> {
+        let rows = self
+            .read(
+                CATALOG,
+                Query {
+                    fields: vec!["system_plugin".to_string()],
+                    limit: 1,
+                    ..Query::eq("id", Value::from(plugin_id))
+                },
+            )
+            .await?;
+        if rows
+            .first()
+            .map(|r| bool_field(r, "system_plugin"))
+            .unwrap_or(false)
+        {
+            return Err(AlcedoError::Forbidden(
+                "system plugins cannot be uninstalled; disable the install instead".to_string(),
+                0,
+            ));
+        }
+        Ok(())
+    }
+
     pub async fn delete_catalog(&self, slug: &str) -> Result<u64, AlcedoError> {
+        if let Some(row) = self.get_catalog(slug).await? {
+            if bool_field(&row, "system_plugin") {
+                return Err(AlcedoError::Forbidden(
+                    "system plugins cannot be deleted; disable the install instead".to_string(),
+                    0,
+                ));
+            }
+        }
         // Collect install ids first: deleting the catalog row cascades the
         // installs away, and after that there is nothing left to tear down.
         let installs: Vec<i32> = match self.get_catalog(slug).await? {
@@ -601,7 +640,10 @@ impl PluginsService<'_> {
         let mut installs_by_plugin: HashMap<i32, Vec<&Map<String, Value>>> = HashMap::new();
         for install in &all_installs {
             if let Some(plugin_id) = int_field(install, "plugin_id") {
-                installs_by_plugin.entry(plugin_id).or_default().push(install);
+                installs_by_plugin
+                    .entry(plugin_id)
+                    .or_default()
+                    .push(install);
             }
         }
 
@@ -782,7 +824,9 @@ impl PluginsService<'_> {
                     updates.insert("requested_scopes".to_string(), scopes.clone());
                 }
                 if let Some(sp) = input.system_plugin {
-                    updates.insert("system_plugin".to_string(), Value::from(sp));
+                    if sp || !bool_field(&row, "system_plugin") {
+                        updates.insert("system_plugin".to_string(), Value::from(sp));
+                    }
                 }
                 updates.insert("updated_at".to_string(), Value::String(now()));
                 let mut service = ItemsService::new(self.app_state, &context, &catalog_collection);
@@ -837,19 +881,13 @@ impl PluginsService<'_> {
         };
 
         // Upsert install (plugin × app-version for app scope, plugin-only for global).
+        // Global lookups filter `app_version_id IS NULL` via `_null`, because
+        // `_eq: Value::Null` cannot be parsed into a typed SQL literal.
         let existing = if is_global {
-            self.read(
-                INSTALLS,
-                Query {
-                    fields: vec!["id".to_string()],
-                    limit: 0,
-                    ..Query::eq_all(&[
-                        ("plugin_id", Value::from(plugin_id)),
-                        ("app_version_id", Value::Null),
-                    ])
-                },
-            )
-            .await?
+            let mut q = global_install_query(plugin_id);
+            q.fields = vec!["id".to_string()];
+            q.limit = 0;
+            self.read(INSTALLS, q).await?
         } else {
             self.read(
                 INSTALLS,
@@ -908,10 +946,7 @@ impl PluginsService<'_> {
         } else {
             let mut service = ItemsService::new(self.app_state, &context, &installs_collection);
             let mut query = if is_global {
-                Query::eq_all(&[
-                    ("plugin_id", Value::from(plugin_id)),
-                    ("app_version_id", Value::Null),
-                ])
+                global_install_query(plugin_id)
             } else {
                 Query::eq_all(&[
                     ("plugin_id", Value::from(plugin_id)),
@@ -1074,10 +1109,7 @@ impl PluginsService<'_> {
 
         let mut service = ItemsService::new(self.app_state, &context, &installs_collection);
         let mut query = if is_global {
-            Query::eq_all(&[
-                ("plugin_id", Value::from(plugin_id)),
-                ("app_version_id", Value::Null),
-            ])
+            global_install_query(plugin_id)
         } else {
             Query::eq_all(&[
                 ("plugin_id", Value::from(plugin_id)),
@@ -1204,6 +1236,7 @@ impl PluginsService<'_> {
         plugin_id: i32,
         app_version_id: i32,
     ) -> Result<(), AlcedoError> {
+        self.require_not_system_plugin(plugin_id).await?;
         let install = self.require_install(plugin_id, app_version_id).await?;
         let install_id = int_field(&install, "id").unwrap_or_default();
         let context = Self::system_context();
@@ -1355,6 +1388,8 @@ impl PluginsService<'_> {
 
     pub async fn delete_install_by_id(&self, install_id: i64) -> Result<(), AlcedoError> {
         let install = self.require_install_by_id(install_id).await?;
+        self.require_not_system_plugin(int_field(&install, "plugin_id").unwrap_or_default())
+            .await?;
         let app_version_id = int_field(&install, "app_version_id");
         let context = Self::system_context();
         let collection = INSTALLS.to_string();
@@ -1868,7 +1903,7 @@ impl PluginsService<'_> {
     ) -> Result<(), AlcedoError> {
         let pool = &*self.app_state.database_pool;
         // Deactivate any previously active version for this install.
-        sqlx::query(
+        sql::query(
             "UPDATE alcedocore.alcedocore_plugin_versions \
              SET is_active = FALSE \
              WHERE install_id = $1 AND is_active = TRUE",
@@ -1877,7 +1912,7 @@ impl PluginsService<'_> {
         .execute(pool)
         .await?;
         // Upsert the new version row.
-        sqlx::query(
+        sql::query(
             "INSERT INTO alcedocore.alcedocore_plugin_versions \
              (install_id, version, deployment_id, status, is_active, deployed_at) \
              VALUES ($1, $2, $3, 'running', TRUE, NOW()) \
@@ -1903,7 +1938,7 @@ impl PluginsService<'_> {
         status: &str,
     ) -> Result<(), AlcedoError> {
         let pool = &*self.app_state.database_pool;
-        sqlx::query(
+        sql::query(
             "UPDATE alcedocore.alcedocore_plugin_versions \
              SET status = $3 \
              WHERE install_id = $1 AND version = $2",
@@ -1923,7 +1958,7 @@ impl PluginsService<'_> {
         status: &str,
     ) -> Result<(), AlcedoError> {
         let pool = &*self.app_state.database_pool;
-        sqlx::query(
+        sql::query(
             "UPDATE alcedocore.alcedocore_plugin_versions \
              SET status = $2 \
              WHERE install_id = $1 AND is_active = TRUE",
@@ -1941,7 +1976,7 @@ impl PluginsService<'_> {
         install_id: i64,
     ) -> Result<Vec<serde_json::Value>, AlcedoError> {
         let pool = &*self.app_state.database_pool;
-        let rows = sqlx::query(
+        let rows = sql::query(
             "SELECT id, install_id, version, deployment_id, status, is_active, \
                     deployed_at, created_at \
              FROM alcedocore.alcedocore_plugin_versions \
@@ -1976,7 +2011,7 @@ impl PluginsService<'_> {
         install_id: i64,
     ) -> Result<Option<serde_json::Value>, AlcedoError> {
         let pool = &*self.app_state.database_pool;
-        let row = sqlx::query(
+        let row = sql::query(
             "SELECT id, install_id, version, deployment_id, status, is_active, \
                     deployed_at, created_at \
              FROM alcedocore.alcedocore_plugin_versions \
@@ -2026,7 +2061,7 @@ async fn drop_installs_db_access(
              END IF; "
         ));
     }
-    sqlx::query(&format!("DO $$ BEGIN {body} END $$"))
+    sql::query(&format!("DO $$ BEGIN {body} END $$"))
         .execute(pool)
         .await?;
     Ok(())
@@ -2378,6 +2413,33 @@ fn slug_from_image(image: &str) -> String {
         .next()
         .unwrap_or("plugin")
         .to_string()
+}
+
+/// `plugin_id = ? AND app_version_id IS NULL` — the global-install lookup.
+/// `_null` is used because `_eq: Value::Null` cannot be parsed into a typed
+/// SQL literal for an int column.
+fn global_install_query(plugin_id: i32) -> Query {
+    Query {
+        filter: LogicOp {
+            _and: Some(vec![Filter::Field(FieldFilter {
+                fields: HashMap::from([
+                    (
+                        "plugin_id".to_string(),
+                        FieldValue::Comparison(Comparison::eq(Value::from(plugin_id))),
+                    ),
+                    (
+                        "app_version_id".to_string(),
+                        FieldValue::Comparison(Comparison {
+                            _null: Some(true),
+                            ..Default::default()
+                        }),
+                    ),
+                ]),
+            })]),
+            _or: None,
+        },
+        ..Default::default()
+    }
 }
 
 fn normalize_slug_input(input: &mut DeployInput) -> Result<String, AlcedoError> {

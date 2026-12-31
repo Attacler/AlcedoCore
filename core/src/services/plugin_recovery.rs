@@ -8,6 +8,7 @@
 //! Only called from `docker_platform.rs` (behind `#[cfg(feature = "docker")]`),
 //! so without the docker feature everything here looks unused.
 
+use crate::utils::sql;
 use std::time::Duration;
 
 use chrono::Utc;
@@ -32,7 +33,7 @@ pub async fn should_restart(
     install_id: i64,
     max_attempts: i32,
 ) -> Result<bool, AlcedoError> {
-    let row = sqlx::query(
+    let row = sql::query(
         "SELECT restart_count FROM alcedocore.alcedocore_plugin_recovery WHERE install_id = $1",
     )
     .bind(install_id)
@@ -56,7 +57,7 @@ pub async fn record_restart(
     install_id: i64,
     last_error: Option<&str>,
 ) -> Result<(), AlcedoError> {
-    let existing = sqlx::query(
+    let existing = sql::query(
         "SELECT restart_count FROM alcedocore.alcedocore_plugin_recovery WHERE install_id = $1",
     )
     .bind(install_id)
@@ -73,7 +74,7 @@ pub async fn record_restart(
     let next_restart_at =
         Utc::now() + chrono::Duration::seconds(get_backoff_delay(new_count as u8).as_secs() as i64);
 
-    sqlx::query(
+    sql::query(
         "INSERT INTO alcedocore.alcedocore_plugin_recovery \
          (install_id, restart_count, last_restart_at, restart_policy, next_restart_at, \
           max_restart_attempts, last_error) \
@@ -97,7 +98,7 @@ pub async fn record_restart(
 
 /// Reset the restart counter — called when a container starts successfully.
 pub async fn clear_restart(pool: &Pool<Postgres>, install_id: i64) -> Result<(), AlcedoError> {
-    sqlx::query(
+    sql::query(
         "UPDATE alcedocore.alcedocore_plugin_recovery \
          SET restart_count = 0, last_restart_at = NULL, next_restart_at = NULL, last_error = NULL \
          WHERE install_id = $1",
@@ -113,7 +114,7 @@ pub async fn get_restart_count(
     pool: &Pool<Postgres>,
     install_id: i64,
 ) -> Result<i32, AlcedoError> {
-    let count: Option<i32> = sqlx::query_scalar(
+    let count: Option<i32> = sql::query_scalar(
         "SELECT restart_count FROM alcedocore.alcedocore_plugin_recovery WHERE install_id = $1",
     )
     .bind(install_id)

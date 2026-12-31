@@ -1,3 +1,4 @@
+use crate::utils::sql;
 use std::sync::Arc;
 
 use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, Utc};
@@ -31,7 +32,7 @@ pub async fn setup_pool(config: &Config) -> Result<Arc<Pool<Postgres>>, Error> {
 pub async fn execute_query(app_state: &AppState, query: String) -> Result<Vec<PgRow>, AlcedoError> {
     let start = Instant::now();
 
-    let rows = sqlx::query(&query)
+    let rows = sql::query(&query)
         .fetch_all(&*app_state.database_pool)
         .await;
 
@@ -50,7 +51,7 @@ pub async fn execute_query_transaction(
 ) -> Result<Vec<PgRow>, AlcedoError> {
     let start = Instant::now();
 
-    let rows = sqlx::query(&query).fetch_all(&mut **ts).await;
+    let rows = sql::query(&query).fetch_all(&mut **ts).await;
 
     let duration = start.elapsed();
 

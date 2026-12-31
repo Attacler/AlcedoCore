@@ -15,7 +15,13 @@
 //! same version are skipped. The `system_plugin` flag is persisted in the
 //! `alcedocore_plugins` catalog table — the DB is the source of truth after
 //! registration.
+//!
+//! Plugins are enabled on first deploy, but a user's disable decision is
+//! respected: the enabled check is deliberately absent from the
+//! already-deployed check, and a redeploy (version bump) carries over the
+//! existing install's `enabled` flag instead of forcing it back on.
 
+use crate::utils::sql;
 use std::collections::HashMap;
 
 use axum::body::Body;
@@ -28,8 +34,8 @@ use crate::{
     services::{
         errors::AlcedoError,
         plugins::{
-            DeployInput, PluginsService, SYSTEM_REGISTRY_ID, invalidate_install_cache,
-            plugin_dir, plugin_subdir,
+            DeployInput, PluginsService, SYSTEM_REGISTRY_ID, invalidate_install_cache, plugin_dir,
+            plugin_subdir,
         },
         route_mappings::{CreateRouteMappingRequest, RouteMappingsService},
     },
@@ -82,7 +88,9 @@ pub async fn bootstrap(state: &AppState) {
 /// Fetch the remote manifest and deploy every listed system plugin.
 async fn deploy_from_manifest(state: &AppState, url: &str) -> Result<(), AlcedoError> {
     let core_version = env!("CARGO_PKG_VERSION");
-    let fetch_url = format!("{}?core_version={}", url.trim_end_matches('/'), core_version);
+    let base = url.trim_end_matches('/');
+    let sep = if base.contains('?') { "&" } else { "?" };
+    let fetch_url = format!("{base}{sep}core_version={core_version}");
     tracing::info!(
         "[SYSTEM-PLUGINS] Fetching system plugin manifest from: {}",
         fetch_url
@@ -111,9 +119,8 @@ async fn deploy_from_manifest(state: &AppState, url: &str) -> Result<(), AlcedoE
         .await
         .map_err(|e| AlcedoError::SystemError(format!("Failed to read manifest body: {}", e), 0))?;
 
-    let manifest: RemoteManifest = serde_json::from_slice(&body).map_err(|e| {
-        AlcedoError::SystemError(format!("Failed to parse manifest: {}", e), 0)
-    })?;
+    let manifest: RemoteManifest = serde_json::from_slice(&body)
+        .map_err(|e| AlcedoError::SystemError(format!("Failed to parse manifest: {}", e), 0))?;
 
     tracing::info!(
         "[SYSTEM-PLUGINS] Fetched {} system plugin(s) from manifest",
@@ -122,6 +129,7 @@ async fn deploy_from_manifest(state: &AppState, url: &str) -> Result<(), AlcedoE
 
     let mut deployed = 0usize;
     let mut skipped = 0usize;
+    let mut failed = 0usize;
 
     for cfg in &manifest.plugins {
         // Check min_core_version.
@@ -146,17 +154,28 @@ async fn deploy_from_manifest(state: &AppState, url: &str) -> Result<(), AlcedoE
                 cfg.version
             );
             skipped += 1;
+            // Still ensure the route mapping exists (idempotent): a fresh DB or
+            // a deleted mapping must not leave the plugin unreachable.
+            if let Some(url) = &cfg.accessable_url {
+                create_route_mapping_for_slug(state, &cfg.slug, url).await;
+            }
             continue;
         }
 
+        let enabled = existing_global_install_enabled(state, &cfg.slug)
+            .await
+            .unwrap_or(true);
+
         let plugin_type = cfg.plugin_type.as_deref().unwrap_or("dynamic");
         let result = match plugin_type {
-            "static" => register_static_plugin(state, cfg).await,
-            _ => deploy_dynamic_plugin(state, cfg).await,
+            "static" => register_static_plugin(state, cfg, enabled).await,
+            _ => deploy_dynamic_plugin(state, cfg, enabled)
+                .await
+                .map(|_| true),
         };
 
         match result {
-            Ok(()) => {
+            Ok(true) => {
                 deployed += 1;
                 tracing::info!(
                     "[SYSTEM-PLUGINS] Deployed system plugin '{}' v{} ({})",
@@ -165,9 +184,19 @@ async fn deploy_from_manifest(state: &AppState, url: &str) -> Result<(), AlcedoE
                     plugin_type
                 );
             }
+            Ok(false) => {
+                failed += 1;
+                tracing::error!(
+                    "[SYSTEM-PLUGINS] FAILED to deploy '{}' v{} ({}): image could not be pulled/extracted — registered but NOT deployed",
+                    cfg.slug,
+                    cfg.version,
+                    plugin_type
+                );
+            }
             Err(e) => {
-                tracing::warn!(
-                    "[SYSTEM-PLUGINS] Failed to deploy '{}' v{} ({}): {}",
+                failed += 1;
+                tracing::error!(
+                    "[SYSTEM-PLUGINS] FAILED to deploy '{}' v{} ({}): {}",
                     cfg.slug,
                     cfg.version,
                     plugin_type,
@@ -178,9 +207,10 @@ async fn deploy_from_manifest(state: &AppState, url: &str) -> Result<(), AlcedoE
     }
 
     tracing::info!(
-        "[SYSTEM-PLUGINS] Done: {} deployed, {} skipped",
+        "[SYSTEM-PLUGINS] Done: {} deployed, {} skipped, {} failed",
         deployed,
-        skipped
+        skipped,
+        failed
     );
     Ok(())
 }
@@ -190,10 +220,13 @@ async fn deploy_from_manifest(state: &AppState, url: &str) -> Result<(), AlcedoE
 /// Register a static system plugin: extract `public/` from the image,
 /// upsert catalog + global install, create route mapping from `accessable_url`,
 /// record version. No Docker container is spawned.
+/// Returns `Ok(false)` when the image could not be pulled/extracted (the
+/// plugin is still registered, but not deployed).
 async fn register_static_plugin(
     state: &AppState,
     cfg: &RemotePluginConfig,
-) -> Result<(), AlcedoError> {
+    enabled: bool,
+) -> Result<bool, AlcedoError> {
     let pool = &*state.database_pool;
     let slug = &cfg.slug;
     let version = &cfg.version;
@@ -233,7 +266,7 @@ async fn register_static_plugin(
         .unwrap_or(Value::Array(vec![]));
 
     // 2. Upsert catalog row.
-    let existing = sqlx::query("SELECT id FROM alcedocore.alcedocore_plugins WHERE slug = $1")
+    let existing = sql::query("SELECT id FROM alcedocore.alcedocore_plugins WHERE slug = $1")
         .bind(slug)
         .fetch_optional(pool)
         .await?;
@@ -241,7 +274,7 @@ async fn register_static_plugin(
     let plugin_id: i32 = if let Some(row) = existing {
         use sqlx::Row;
         let id: i32 = row.try_get("id")?;
-        sqlx::query(
+        sql::query(
             "UPDATE alcedocore.alcedocore_plugins SET \
              plugin_type = 'static', \
              system_plugin = TRUE, \
@@ -263,7 +296,7 @@ async fn register_static_plugin(
         .await?;
         id
     } else {
-        sqlx::query_scalar(
+        sql::query_scalar(
             "INSERT INTO alcedocore.alcedocore_plugins \
              (slug, plugin_type, system_plugin, registry_id, image, description, endpoints, requested_scopes) \
              VALUES ($1, 'static', TRUE, $2, $3, $4, $5, $6) \
@@ -280,7 +313,7 @@ async fn register_static_plugin(
     };
 
     // 3. Upsert global install (app_version_id = NULL).
-    let existing_install = sqlx::query(
+    let existing_install = sql::query(
         "SELECT id FROM alcedocore.alcedocore_plugins_installs \
          WHERE plugin_id = $1 AND app_version_id IS NULL",
     )
@@ -291,10 +324,10 @@ async fn register_static_plugin(
     let install_id: i64 = if let Some(row) = existing_install {
         use sqlx::Row;
         let id: i32 = row.try_get("id")?;
-        sqlx::query(
+        sql::query(
             "UPDATE alcedocore.alcedocore_plugins_installs SET \
              plugin_version = $2, \
-             enabled = TRUE, \
+             enabled = $4, \
              granted_scopes = $3, \
              updated_at = NOW() \
              WHERE id = $1",
@@ -302,19 +335,21 @@ async fn register_static_plugin(
         .bind(id)
         .bind(version)
         .bind(&granted_scopes)
+        .bind(enabled)
         .execute(pool)
         .await?;
         id as i64
     } else {
-        let id: i32 = sqlx::query_scalar(
+        let id: i32 = sql::query_scalar(
             "INSERT INTO alcedocore.alcedocore_plugins_installs \
              (plugin_id, app_version_id, plugin_version, enabled, granted_scopes) \
-             VALUES ($1, NULL, $2, TRUE, $3) \
+             VALUES ($1, NULL, $2, $4, $3) \
              RETURNING id",
         )
         .bind(plugin_id)
         .bind(version)
         .bind(&granted_scopes)
+        .bind(enabled)
         .fetch_one(pool)
         .await?;
         id as i64
@@ -322,6 +357,7 @@ async fn register_static_plugin(
 
     // 4. Extract public/ and manifest.json from the image.
     let plugin_root = plugin_dir(&state.config, install_id);
+    let mut extracted = true;
     for (src, sub_name) in [("/app/public", "public"), ("/app/manifest.json", "")] {
         let dest = if sub_name.is_empty() {
             plugin_root.clone()
@@ -333,11 +369,13 @@ async fn register_static_plugin(
             .extract_from_image(&cfg.image, version, src, &dest)
             .await
         {
-            tracing::warn!(
-                "[SYSTEM-PLUGINS] Could not extract {} from {} for '{}': {}",
+            extracted = false;
+            tracing::error!(
+                "[SYSTEM-PLUGINS] FAILED to extract {} from {} for '{}' v{}: {} — plugin is registered but NOT deployed",
                 src,
                 cfg.image,
                 slug,
+                version,
                 e
             );
         }
@@ -358,8 +396,15 @@ async fn register_static_plugin(
 
     // 6. Create route mapping from accessable_url (idempotent).
     if let Some(url) = &cfg.accessable_url {
-        let path_prefix = normalize_path_prefix(url);
-        let existing_mapping = sqlx::query(
+        let Some(path_prefix) = normalize_path_prefix(url) else {
+            tracing::warn!(
+                "[SYSTEM-PLUGINS] Ignoring root accessable_url '{}' for '{}' (would be a catch-all)",
+                url,
+                cfg.slug
+            );
+            return Ok(extracted);
+        };
+        let existing_mapping = sql::query(
             "SELECT id FROM alcedocore.alcedocore_route_mappings \
              WHERE domain IS NULL AND path_prefix = $1",
         )
@@ -402,7 +447,7 @@ async fn register_static_plugin(
     invalidate_install_cache(state, install_id).await;
     crate::services::event_forwarder::invalidate_all(state).await;
 
-    Ok(())
+    Ok(extracted)
 }
 
 // --- dynamic plugins -----------------------------------------------------
@@ -411,8 +456,32 @@ async fn register_static_plugin(
 async fn deploy_dynamic_plugin(
     state: &AppState,
     cfg: &RemotePluginConfig,
+    enabled: bool,
 ) -> Result<(), AlcedoError> {
     let plugins_svc = PluginsService::new(state);
+
+    // Read the manifest from the image so the install gets the scopes the
+    // plugin declares (same as register_static_plugin).
+    let image_manifest = state
+        .platform
+        .preview_manifest(&cfg.image)
+        .await?
+        .unwrap_or(Value::Null);
+    let granted_scopes = image_manifest
+        .get("scopes")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            let names: Vec<String> = arr
+                .iter()
+                .filter_map(|v| v.get("name").and_then(Value::as_str).map(String::from))
+                .collect();
+            Value::Array(names.into_iter().map(Value::String).collect())
+        })
+        .unwrap_or(Value::Array(vec![]));
+    let requested_scopes = image_manifest
+        .get("scopes")
+        .cloned()
+        .unwrap_or(Value::Array(vec![]));
 
     let deploy_input = DeployInput {
         slug: cfg.slug.clone(),
@@ -424,10 +493,10 @@ async fn deploy_dynamic_plugin(
         plugin_type: Some("dynamic".to_string()),
         description: None,
         endpoints: None,
-        requested_scopes: None,
-        granted_scopes: None,
+        requested_scopes: Some(requested_scopes),
+        granted_scopes: Some(granted_scopes),
         settings: None,
-        enabled: Some(true),
+        enabled: Some(enabled),
         env: Some(cfg.env.clone()),
         system_plugin: Some(true),
     };
@@ -445,9 +514,14 @@ async fn deploy_dynamic_plugin(
 /// Create a route mapping for a dynamic plugin by looking up its global install.
 async fn create_route_mapping_for_slug(state: &AppState, slug: &str, url: &str) {
     let pool = &*state.database_pool;
-    let path_prefix = normalize_path_prefix(url);
+    let Some(path_prefix) = normalize_path_prefix(url) else {
+        tracing::warn!(
+            "[SYSTEM-PLUGINS] Ignoring root accessable_url '{url}' for '{slug}' (would be a catch-all)"
+        );
+        return;
+    };
 
-    let existing_mapping = sqlx::query(
+    let existing_mapping = sql::query(
         "SELECT id FROM alcedocore.alcedocore_route_mappings \
          WHERE domain IS NULL AND path_prefix = $1",
     )
@@ -460,7 +534,7 @@ async fn create_route_mapping_for_slug(state: &AppState, slug: &str, url: &str) 
     }
 
     // Find the global install for this slug.
-    let install = sqlx::query(
+    let install = sql::query(
         "SELECT i.id FROM alcedocore.alcedocore_plugins_installs i \
          JOIN alcedocore.alcedocore_plugins p ON p.id = i.plugin_id \
          WHERE p.slug = $1 AND i.app_version_id IS NULL",
@@ -515,28 +589,37 @@ async fn create_route_mapping_for_slug(state: &AppState, slug: &str, url: &str) 
 // --- helpers -------------------------------------------------------------
 
 /// Normalize a path prefix: ensure leading slash, strip trailing slash.
-fn normalize_path_prefix(url: &str) -> String {
+/// Returns `None` for the root prefix (`/` or empty) — a catch-all mapping
+/// would hijack every unmatched route.
+fn normalize_path_prefix(url: &str) -> Option<String> {
     let trimmed = url.trim();
+    if trimmed.is_empty() || trimmed == "/" {
+        return None;
+    }
     let with_slash = if trimmed.starts_with('/') {
         trimmed.to_string()
     } else {
         format!("/{}", trimmed)
     };
-    with_slash.trim_end_matches('/').to_string()
+    let normalized = with_slash.trim_end_matches('/').to_string();
+    if normalized.is_empty() || normalized == "/" {
+        return None;
+    }
+    Some(normalized)
 }
 
 /// Check if a system plugin is already deployed globally at the given version
-/// with an active version record.
+/// with an active version record. The install's `enabled` flag is deliberately
+/// not part of the check — a user-disabled plugin must stay disabled.
 async fn check_already_deployed(state: &AppState, slug: &str, version: &str) -> bool {
     let pool = &*state.database_pool;
-    let row = sqlx::query(
+    let row = sql::query(
         "SELECT 1 \
          FROM alcedocore.alcedocore_plugins p \
          JOIN alcedocore.alcedocore_plugins_installs i ON i.plugin_id = p.id \
          JOIN alcedocore.alcedocore_plugin_versions v ON v.install_id = i.id \
          WHERE p.slug = $1 \
            AND i.app_version_id IS NULL \
-           AND i.enabled = TRUE \
            AND v.version = $2 \
            AND v.is_active = TRUE \
          LIMIT 1",
@@ -547,6 +630,25 @@ async fn check_already_deployed(state: &AppState, slug: &str, version: &str) -> 
     .await;
 
     matches!(row, Ok(Some(_)))
+}
+
+/// The `enabled` flag of the existing global install for a slug, if any.
+/// Carried over on redeploy so a user's disable decision survives restarts
+/// and version upgrades; fresh installs default to enabled.
+async fn existing_global_install_enabled(state: &AppState, slug: &str) -> Option<bool> {
+    use sqlx::Row;
+    let row = sql::query(
+        "SELECT i.enabled \
+         FROM alcedocore.alcedocore_plugins p \
+         JOIN alcedocore.alcedocore_plugins_installs i ON i.plugin_id = p.id \
+         WHERE p.slug = $1 AND i.app_version_id IS NULL \
+         LIMIT 1",
+    )
+    .bind(slug)
+    .fetch_optional(&*state.database_pool)
+    .await
+    .ok()?;
+    row.and_then(|r| r.try_get::<bool, _>("enabled").ok())
 }
 
 /// Simple semver-compatible version check. Returns true if `current >= minimum`.
@@ -592,9 +694,12 @@ mod tests {
 
     #[test]
     fn normalize_path_prefix_adds_leading_slash() {
-        assert_eq!(normalize_path_prefix("admin"), "/admin");
-        assert_eq!(normalize_path_prefix("/admin"), "/admin");
-        assert_eq!(normalize_path_prefix("/admin/"), "/admin");
-        assert_eq!(normalize_path_prefix("admin/"), "/admin");
+        assert_eq!(normalize_path_prefix("admin"), Some("/admin".to_string()));
+        assert_eq!(normalize_path_prefix("/admin"), Some("/admin".to_string()));
+        assert_eq!(normalize_path_prefix("/admin/"), Some("/admin".to_string()));
+        assert_eq!(normalize_path_prefix("admin/"), Some("/admin".to_string()));
+        // Root prefixes are rejected (a catch-all mapping would hijack routes).
+        assert_eq!(normalize_path_prefix("/"), None);
+        assert_eq!(normalize_path_prefix(""), None);
     }
 }

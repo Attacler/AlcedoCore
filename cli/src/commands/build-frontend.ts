@@ -1,10 +1,73 @@
 import esbuild from "esbuild";
 // @ts-ignore - unplugin-vue exports ./esbuild but types are not fully resolved
 import Vue from "unplugin-vue/esbuild";
-import postcssPlugin from "@chialab/esbuild-plugin-postcss";
+import postcss from "postcss";
+// @ts-ignore - @tailwindcss/postcss only ships .d.mts types, unresolved under this moduleResolution
+import tailwindcssImport from "@tailwindcss/postcss";
+// CJS require of the ESM package yields a namespace; unwrap the real factory
+const tailwindcss: any =
+    (tailwindcssImport as any).default ?? tailwindcssImport;
 import fs from "node:fs";
 import path from "path";
 import { Command } from "commander";
+
+// Tailwind v4 resolves the `tailwindcss` package relative to the stylesheet,
+// which fails for plugin projects that don't have it installed. Rewrite
+// `@import "tailwindcss..."` to the CLI's own copy before the tailwind plugin runs.
+// A bare `@import "tailwindcss"` would also pull in preflight, which must never
+// land in the admin document (plugin CSS is injected into it) — expand it to
+// theme + utilities only.
+const tailwindPathPlugin = () => ({
+    postcssPlugin: "alcedo-tailwind-path",
+    Once(root: any) {
+        root.walkAtRules("import", (rule: any) => {
+            if (/^["']tailwindcss["']$/.test(rule.params.trim())) {
+                console.warn(
+                    '[page-compiler] `@import "tailwindcss"` includes preflight; rewriting to theme + utilities only (preflight would reset the admin shell)',
+                );
+                rule.replaceWith(
+                    postcss.atRule({
+                        name: "import",
+                        params: `${JSON.stringify(require.resolve("tailwindcss/theme.css"))} layer(theme)`,
+                    }),
+                    postcss.atRule({
+                        name: "import",
+                        params: `${JSON.stringify(require.resolve("tailwindcss/utilities.css"))} layer(utilities)`,
+                    }),
+                );
+                return;
+            }
+            rule.params = rule.params.replace(
+                /["']tailwindcss(\/[^"']*)?["']/g,
+                (_m: string, sub: string) =>
+                    JSON.stringify(
+                        require.resolve(`tailwindcss${sub || "/index.css"}`),
+                    ),
+            );
+        });
+    },
+});
+
+// Run Tailwind through postcss directly instead of @chialab/esbuild-plugin-postcss:
+// that plugin appends postcss-preset-env whenever no local postcss config exists,
+// and preset-env's cascade-layers polyfill rewrites `@layer` into `:not(#\#)`
+// specificity hacks. The shipped plugin CSS would then be unlayered and would beat
+// the admin shell's layered styles document-wide. Running postcss ourselves keeps
+// native `@layer` intact.
+const tailwindCssPlugin = (baseDir: string): esbuild.Plugin => ({
+    name: "alcedo-tailwind-css",
+    setup(build) {
+        build.onLoad({ filter: /\.css$/ }, async (args) => {
+            const source = await fs.promises.readFile(args.path, "utf8");
+            const result = await postcss([
+                tailwindPathPlugin(),
+                // base: scan the plugin dir (not process.cwd()) for class candidates
+                tailwindcss({ base: baseDir }),
+            ]).process(source, { from: args.path });
+            return { contents: result.css, loader: "css" };
+        });
+    },
+});
 
 export const buildFrontendCommand = new Command("build-frontend")
     .description("Compile the frontend code into a dist directory")
@@ -15,16 +78,17 @@ export const buildFrontendCommand = new Command("build-frontend")
         });
     });
 
-const compilerDir = path.dirname(process.cwd());
-const compilerRootDir = path.join(compilerDir, "..");
-const compilerNodeModules = path.join(compilerRootDir, "node_modules");
+// Resolve helper modules from the CLI's own node_modules — assuming the
+// monorepo layout (dirname(cwd)/../node_modules) breaks when the CLI is invoked
+// from a plugin dir whose parent has no vue installed.
+const compilerNodeModules = path.resolve(__dirname, "..", "..", "node_modules");
 
 interface CliArgs {
     plugin: string;
     output: string;
 }
 
-function parseArgs(): CliArgs {
+export function parseArgs(): CliArgs {
     let plugin = "./pages";
     let output = "./pages/dist";
 
@@ -113,9 +177,12 @@ async function buildProdFiles(): Promise<void> {
     console.log(`[page-compiler] Build complete`);
 }
 
-export async function buildFrontendFiles(outputDir: string | boolean) {
+export async function buildFrontendFiles(
+    outputDir: string | boolean,
+    pluginDir?: string,
+) {
     const args = parseArgs();
-    const pluginPath = path.resolve(process.cwd(), args.plugin);
+    const pluginPath = path.resolve(process.cwd(), pluginDir ?? args.plugin);
     const mainPath = path.join(pluginPath, "main.ts");
 
     const buildOptions: esbuild.BuildOptions = {
@@ -129,7 +196,11 @@ export async function buildFrontendFiles(outputDir: string | boolean) {
         write: outputDir == false ? false : undefined,
         outfile: outputDir == false ? ".temp/bundle.js" : undefined,
         outdir: typeof outputDir == "string" ? outputDir : undefined,
-        plugins: [postcssPlugin(), vueGlobalPlugin, Vue({ sourceMap: false })],
+        plugins: [
+            tailwindCssPlugin(pluginPath),
+            vueGlobalPlugin,
+            Vue({ sourceMap: false }),
+        ],
         alias: {
             vue: path.join(
                 compilerNodeModules,

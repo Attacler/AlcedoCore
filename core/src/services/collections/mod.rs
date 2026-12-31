@@ -1,3 +1,4 @@
+use crate::utils::sql;
 use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
@@ -325,7 +326,7 @@ async fn read_field_rows_for_collections(
     if collection_ids.is_empty() {
         return Ok(grouped);
     }
-    let rows = sqlx::query(&format!(
+    let rows = sql::query(&format!(
         "SELECT * FROM {} WHERE collection_id = ANY($1) ORDER BY ordinal_position",
         qtable(ctx, "alcedocore_fields")
     ))
@@ -1097,7 +1098,7 @@ async fn introspect_columns(
     if tables.is_empty() {
         return Ok(vec![]);
     }
-    let rows = sqlx::query(COLUMNS_WITH_FK_SQL)
+    let rows = sql::query(COLUMNS_WITH_FK_SQL)
         .bind(ctx.schema_name())
         .bind(tables)
         .fetch_all(&*state.database_pool)
@@ -1135,7 +1136,7 @@ async fn existing_foreign_keys(
     ctx: &AppContext,
     table: &str,
 ) -> Result<HashMap<String, (String, String)>, AlcedoError> {
-    let rows = sqlx::query(
+    let rows = sql::query(
         "SELECT a.attname AS column_name,
                 rn.nspname AS referenced_schema,
                 rc.relname AS referenced_table
@@ -2105,7 +2106,7 @@ mod import_fields_tests {
 
         // Columns were not re-created (still exactly one of each) and the
         // duplicate import is rejected.
-        let count: i64 = sqlx::query_scalar(&format!(
+        let count: i64 = sql::query_scalar(&format!(
             "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = $1 AND table_name = $2 AND column_name IN ('extra_col', 'extra_num')"
         ))
         .bind(ctx.schema_name())
@@ -2198,7 +2199,7 @@ mod import_fields_tests {
         assert!(field_names.contains(&"manual_col"));
 
         // The column still exists exactly once.
-        let count: i64 = sqlx::query_scalar(
+        let count: i64 = sql::query_scalar(
             "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = $1 AND table_name = $2 AND column_name = 'manual_col'",
         )
         .bind(ctx.schema_name())
@@ -2233,7 +2234,7 @@ mod import_fields_tests {
         )
         .await
         .expect("type change must drop + re-add the column");
-        let count: i64 = sqlx::query_scalar(
+        let count: i64 = sql::query_scalar(
             "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = $1 AND table_name = $2 AND column_name = 'manual_col'",
         )
         .bind(ctx.schema_name())
@@ -2405,7 +2406,7 @@ mod import_fields_tests {
 
         // The FK constraint must have been created even though the column
         // already existed physically.
-        let count: i64 = sqlx::query_scalar(
+        let count: i64 = sql::query_scalar(
             "SELECT COUNT(*) FROM information_schema.table_constraints WHERE constraint_schema = $1 AND table_name = $2 AND constraint_type = 'FOREIGN KEY' AND constraint_name = 'fk_automated_fk_child_test_parent_ref'",
         )
         .bind(ctx.schema_name())

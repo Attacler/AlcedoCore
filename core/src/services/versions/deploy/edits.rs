@@ -2,6 +2,7 @@
 //! (rows written since the version row was created), plus the synthetic
 //! `app_created` edits for apps linked to the version but not to production.
 
+use crate::utils::sql;
 use std::collections::HashMap;
 
 use serde_json::{Value, json};
@@ -97,7 +98,7 @@ pub(crate) async fn collect_edits(
         if !schema_exists(pool, &schema).await? {
             continue;
         }
-        let sys_rows = sqlx::query(&format!(
+        let sys_rows = sql::query(&format!(
             "SELECT id, action, target, metadata, metadata->>'id' AS meta_id, \
                     metadata->>'name' AS meta_name, created_at::text AS created_at \
              FROM {} \
@@ -138,7 +139,7 @@ pub(crate) async fn collect_edits(
                 meta: row.try_get("metadata").ok(),
             });
         }
-        let col_rows = sqlx::query(&format!(
+        let col_rows = sql::query(&format!(
             "SELECT id, action, collection_name, item_id, created_at::text AS created_at \
              FROM {} \
              WHERE created_at >= (SELECT created_at FROM alcedocore.alcedocore_versions WHERE id = $1) \

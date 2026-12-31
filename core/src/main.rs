@@ -10,6 +10,7 @@ use std::sync::Arc;
 use tokio::sync::{Mutex, RwLock};
 use tracing::Level;
 use tracing_subscriber::EnvFilter;
+
 mod app;
 mod platform;
 
@@ -39,6 +40,7 @@ use crate::{
 async fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::from_default_env().add_directive(Level::INFO.into()))
+        .with_writer(utils::logging::SplitWriter)
         .init();
     let config = get_config();
     let database_pool = services::postgres::pool::setup_pool(&config).await?;
@@ -63,14 +65,19 @@ async fn main() -> Result<()> {
 
     // Activity-log async channel: hooks send entries here, a background writer
     // batch-inserts them. On a full channel, entries spill to a file.
-    let (log_tx, log_rx) = tokio::sync::mpsc::channel::<services::activity_logs::ActivityLogEntry>(1024);
+    let (log_tx, log_rx) =
+        tokio::sync::mpsc::channel::<services::activity_logs::ActivityLogEntry>(1024);
     let spill_path = std::path::Path::new("./activity-log-spill.jsonl");
     let spill_file = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(spill_path)
         .unwrap_or_else(|e| {
-            tracing::warn!("could not open activity-log spill file {}: {}", spill_path.display(), e);
+            tracing::warn!(
+                "could not open activity-log spill file {}: {}",
+                spill_path.display(),
+                e
+            );
             // Fall back to a sink file in /tmp so the channel still works
             std::fs::OpenOptions::new()
                 .create(true)
@@ -78,10 +85,8 @@ async fn main() -> Result<()> {
                 .open("/tmp/alcedo-activity-log-spill.jsonl")
                 .expect("cannot open spill file")
         });
-    let activity_log_tx = services::activity_logs::ActivityLogChannel::new(
-        log_tx,
-        Arc::new(Mutex::new(spill_file)),
-    );
+    let activity_log_tx =
+        services::activity_logs::ActivityLogChannel::new(log_tx, Arc::new(Mutex::new(spill_file)));
 
     let state = AppState {
         database_pool,
@@ -171,6 +176,11 @@ async fn main() -> Result<()> {
             .await;
         transaction.commit().await?;
     }
+
+    if let Err(e) = apalis_postgres::PostgresStorage::<()>::setup(&state.database_pool).await {
+        tracing::error!("[EVENTS] apalis schema setup failed: {e}");
+    }
+    tokio::spawn(services::event_forwarder::run_queue_consumer(state.clone()));
 
     let listen_address = format!("{}:{}", state.config.listen_ip, state.config.listen_port);
 

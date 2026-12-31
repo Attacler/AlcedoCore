@@ -1,3 +1,4 @@
+use crate::utils::sql;
 use sea_query::Expr;
 use sqlx::{PgConnection, Postgres};
 use sqlx_migrator::error::Error;
@@ -125,7 +126,7 @@ impl Operation<Postgres> for M0014Operation {
                 r#"ALTER TABLE {schema}."alcedocore_menu_roles" ADD CONSTRAINT "alcedocore_menu_roles_role_id_fkey" FOREIGN KEY ("role_id") REFERENCES {schema}."alcedocore_roles" ("id") ON DELETE CASCADE;"#
             ),
         ] {
-            sqlx::query(&statement).execute(&mut *connection).await?;
+            sql::query(&statement).execute(&mut *connection).await?;
         }
 
         Ok(())
@@ -133,7 +134,7 @@ impl Operation<Postgres> for M0014Operation {
 
     async fn down(&self, connection: &mut PgConnection) -> Result<(), Error> {
         let schema = quote(&self.app_context.schema_name());
-        sqlx::query(&format!(
+        sql::query(&format!(
             r#"DROP TABLE IF EXISTS {schema}."alcedocore_menu_roles", {schema}."alcedocore_menu_items", {schema}."alcedocore_menu_sections", {schema}."alcedocore_menus" CASCADE;"#
         ))
         .execute(&mut *connection)

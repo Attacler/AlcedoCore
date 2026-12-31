@@ -1,3 +1,4 @@
+use crate::utils::sql;
 use serde::{Deserialize, Serialize};
 
 use sqlx::Row;
@@ -86,7 +87,7 @@ impl DatabaseSchema {
     /// Returns `None` on any error so callers keep the cached list instead
     /// of wiping it with an empty one.
     pub async fn fetch_app_versions(app_state: &AppState) -> Option<Vec<AppVersion>> {
-        let alcedocore_tables_exist: bool = match sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
+        let alcedocore_tables_exist: bool = match sql::query_scalar("SELECT to_regclass($1) IS NOT NULL")
                 .bind("alcedocore.alcedocore_apps_versions")
                 .fetch_one(&*app_state.database_pool)
                 .await

@@ -4,6 +4,10 @@ services:
             context: ./core
             dockerfile: Dockerfile.dev
         restart: unless-stopped
+        ulimits:
+            nofile:
+                soft: 65536
+                hard: 65536
         depends_on:
             postgres:
                 condition: service_healthy
@@ -34,6 +38,7 @@ services:
 
     postgres:
         image: postgres:18
+        container_name: postgres
         ports:
             - "15432:5432"
         environment:
@@ -45,11 +50,12 @@ services:
             interval: 5s
             timeout: 5s
             retries: 5
+        networks:
+            - default
+            - alcedocore_plugins
 
     system-plugin-api:
         build: ./system-plugin-api
-        ports:
-            - "19090:9090"
         environment:
             PLUGINS_DIR: /app
             PORT: "9090"
@@ -78,6 +84,9 @@ services:
             interval: 5s
             timeout: 3s
             retries: 5
+        networks:
+            - default
+            - alcedocore_plugins
 
     pgadmin:
         image: dpage/pgadmin4:latest

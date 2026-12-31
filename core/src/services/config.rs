@@ -111,7 +111,8 @@ pub fn get_config() -> Config {
         "must be a number",
     );
     let system_plugins_url = env_opt("SYSTEM_PLUGINS_URL");
-    let rate_limit_auth_requests = env_or_msg("RATE_LIMIT_AUTH_REQUESTS", 10u32, "must be a number");
+    let rate_limit_auth_requests =
+        env_or_msg("RATE_LIMIT_AUTH_REQUESTS", 10u32, "must be a number");
     let rate_limit_auth_window = env_or_msg("RATE_LIMIT_AUTH_WINDOW", 60u64, "must be a number");
     let rate_limit_api_requests = env_or_msg("RATE_LIMIT_API_REQUESTS", 100u32, "must be a number");
     let rate_limit_api_window = env_or_msg("RATE_LIMIT_API_WINDOW", 60u64, "must be a number");
@@ -133,7 +134,10 @@ pub fn get_config() -> Config {
         ),
         x_frame_options: env_str("SECURITY_X_FRAME_OPTIONS", "DENY"),
         x_content_type_options: env_str("SECURITY_X_CONTENT_TYPE_OPTIONS", "nosniff"),
-        referrer_policy: env_str("SECURITY_REFERRER_POLICY", "strict-origin-when-cross-origin"),
+        referrer_policy: env_str(
+            "SECURITY_REFERRER_POLICY",
+            "strict-origin-when-cross-origin",
+        ),
         permissions_policy: env_str(
             "SECURITY_PERMISSIONS_POLICY",
             "geolocation=(), microphone=(), camera=()",

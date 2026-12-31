@@ -14,6 +14,7 @@
 //!   role, as the raw DB rows. TTL is long (24h) because the policy hooks
 //!   refresh it on any write.
 
+use crate::utils::sql;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -293,7 +294,7 @@ mod tests {
     async fn cache_layers_load_hit_and_invalidate() {
         let state = crate::utils::test_utils::get_app_state().await;
 
-        let schema_exists: bool = sqlx::query_scalar(
+        let schema_exists: bool = sql::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM information_schema.tables \
              WHERE table_schema = $1 AND table_name = 'alcedocore_roles')",
         )
@@ -310,7 +311,7 @@ mod tests {
         let role_id = Uuid::new_v4();
         let policy_id = Uuid::new_v4();
 
-        sqlx::query(
+        sql::query(
             "INSERT INTO alcedocore.alcedocore_users (id, email, password_hash, is_admin) \
              VALUES ($1, $2, 'x', false)",
         )
@@ -319,7 +320,7 @@ mod tests {
         .execute(&*state.database_pool)
         .await
         .unwrap();
-        sqlx::query(&format!(
+        sql::query(&format!(
             "INSERT INTO \"{SCHEMA}\".alcedocore_roles (id, name, description, is_system) \
              VALUES ($1, $2, '', false)"
         ))
@@ -328,7 +329,7 @@ mod tests {
         .execute(&*state.database_pool)
         .await
         .unwrap();
-        sqlx::query(&format!(
+        sql::query(&format!(
             "INSERT INTO \"{SCHEMA}\".alcedocore_user_roles (id, user_id, role_id) VALUES ($1, $2, $3)"
         ))
         .bind(Uuid::new_v4())
@@ -337,7 +338,7 @@ mod tests {
         .execute(&*state.database_pool)
         .await
         .unwrap();
-        sqlx::query(&format!(
+        sql::query(&format!(
             "INSERT INTO \"{SCHEMA}\".alcedocore_policies (id, name, description) VALUES ($1, $2, '')"
         ))
         .bind(policy_id)
@@ -345,7 +346,7 @@ mod tests {
         .execute(&*state.database_pool)
         .await
         .unwrap();
-        sqlx::query(&format!(
+        sql::query(&format!(
             "INSERT INTO \"{SCHEMA}\".alcedocore_role_policies (id, role_id, policy_id) \
              VALUES ($1, $2, $3)"
         ))
@@ -357,7 +358,7 @@ mod tests {
         .unwrap();
 
         async fn insert_permission(state: &AppState, policy_id: Uuid, permission_id: Uuid) {
-            sqlx::query(&format!(
+            sql::query(&format!(
                 "INSERT INTO \"{SCHEMA}\".alcedocore_policy_permissions \
                  (id, policy_id, collection, action, fields, filter, field_validation) \
                  VALUES ($1, $2, 1, 'read', '[]'::json, '[]'::json, '[]'::json)"
@@ -429,42 +430,42 @@ mod tests {
         );
 
         // Cleanup.
-        sqlx::query(&format!(
+        sql::query(&format!(
             "DELETE FROM \"{SCHEMA}\".alcedocore_policy_permissions WHERE policy_id = $1"
         ))
         .bind(policy_id)
         .execute(&*state.database_pool)
         .await
         .unwrap();
-        sqlx::query(&format!(
+        sql::query(&format!(
             "DELETE FROM \"{SCHEMA}\".alcedocore_role_policies WHERE role_id = $1"
         ))
         .bind(role_id)
         .execute(&*state.database_pool)
         .await
         .unwrap();
-        sqlx::query(&format!(
+        sql::query(&format!(
             "DELETE FROM \"{SCHEMA}\".alcedocore_policies WHERE id = $1"
         ))
         .bind(policy_id)
         .execute(&*state.database_pool)
         .await
         .unwrap();
-        sqlx::query(&format!(
+        sql::query(&format!(
             "DELETE FROM \"{SCHEMA}\".alcedocore_user_roles WHERE role_id = $1"
         ))
         .bind(role_id)
         .execute(&*state.database_pool)
         .await
         .unwrap();
-        sqlx::query(&format!(
+        sql::query(&format!(
             "DELETE FROM \"{SCHEMA}\".alcedocore_roles WHERE id = $1"
         ))
         .bind(role_id)
         .execute(&*state.database_pool)
         .await
         .unwrap();
-        sqlx::query("DELETE FROM alcedocore.alcedocore_users WHERE id = $1")
+        sql::query("DELETE FROM alcedocore.alcedocore_users WHERE id = $1")
             .bind(user_id)
             .execute(&*state.database_pool)
             .await

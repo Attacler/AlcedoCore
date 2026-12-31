@@ -1,3 +1,4 @@
+use crate::utils::sql;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -162,7 +163,7 @@ impl PluginPlatform for MockPlatform {
     }
 
     async fn runtime_info(&self, install_id: i64) -> Result<Value, AlcedoError> {
-        let row = sqlx::query(
+        let row = sql::query(
             "SELECT p.image, i.deployment_id
              FROM alcedocore.alcedocore_plugins_installs i
              JOIN alcedocore.alcedocore_plugins p ON p.id = i.plugin_id
@@ -195,7 +196,7 @@ impl PluginPlatform for MockPlatform {
     }
 
     async fn instances(&self, install_id: i64) -> Result<Value, AlcedoError> {
-        let deployed: Option<String> = sqlx::query(
+        let deployed: Option<String> = sql::query(
             "SELECT deployment_id FROM alcedocore.alcedocore_plugins_installs WHERE id = $1",
         )
         .bind(install_id)
@@ -214,7 +215,7 @@ impl PluginPlatform for MockPlatform {
     }
 
     async fn list_deployments(&self) -> Result<Vec<Value>, AlcedoError> {
-        let rows = sqlx::query(
+        let rows = sql::query(
             "SELECT i.id, i.plugin_id, i.app_version_id, i.deployment_id, i.enabled, p.slug, p.image
              FROM alcedocore.alcedocore_plugins_installs i
              JOIN alcedocore.alcedocore_plugins p ON p.id = i.plugin_id

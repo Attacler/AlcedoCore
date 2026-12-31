@@ -1,3 +1,4 @@
+use crate::utils::sql;
 use futures::FutureExt;
 use sqlx::{PgConnection, Postgres};
 use sqlx_migrator::error::Error;
@@ -43,7 +44,7 @@ impl Operation<Postgres> for M0006Operation {
 
     async fn down(&self, connection: &mut PgConnection) -> Result<(), Error> {
         let schema = format!("\"{}\"", &self.app_context.schema_name());
-        sqlx::query(&format!(
+        sql::query(&format!(
             "ALTER TABLE {schema}.\"alcedocore_collection_sections\" DROP COLUMN IF EXISTS \"related_app\";"
         ))
         .execute(&mut *connection)

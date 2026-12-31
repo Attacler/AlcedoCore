@@ -1,3 +1,4 @@
+use crate::utils::sql;
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 
@@ -87,7 +88,7 @@ impl TableBuilderExt for TableCreateStatement {
 /// Drops a schema and every object inside it. Callers are responsible for
 /// refreshing the schema cache afterwards.
 pub async fn drop_schema(state: &AppState, schema_name: &str) -> Result<(), AlcedoError> {
-    sqlx::query(&format!(
+    sql::query(&format!(
         "DROP SCHEMA IF EXISTS {} CASCADE",
         quote(schema_name)
     ))
@@ -155,7 +156,7 @@ async fn introspect_scoped(
 > {
     let scoped = DatabaseSchema::refresh_scoped(state, target).await?;
     let meta_exists: bool =
-        sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL AND to_regclass($2) IS NOT NULL")
+        sql::query_scalar("SELECT to_regclass($1) IS NOT NULL AND to_regclass($2) IS NOT NULL")
             .bind(format!("{}.alcedocore_collections", target))
             .bind(format!("{}.alcedocore_fields", target))
             .fetch_one(&*state.database_pool)
@@ -510,7 +511,7 @@ impl SchemaService<'_> {
             .iter()
             .map(|version| version.schema_name.clone())
             .collect();
-        let meta_exists: Vec<(String, bool)> = sqlx::query_as(
+        let meta_exists: Vec<(String, bool)> = sql::query_as(
             "SELECT s AS schema_name, \
              to_regclass(s || '.alcedocore_collections') IS NOT NULL \
              AND to_regclass(s || '.alcedocore_fields') IS NOT NULL AS ok \

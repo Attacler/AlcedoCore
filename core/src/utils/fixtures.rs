@@ -14,6 +14,7 @@
 //! Deliberately *not* a drop-and-recreate: tests share one database, and a
 //! fixture that wiped it would race with every other test in the binary.
 
+use crate::utils::sql;
 use sqlx::Row;
 use uuid::Uuid;
 
@@ -222,7 +223,7 @@ async fn missing_fields(
     name: &str,
     declared: Vec<FieldDefinition>,
 ) -> Vec<FieldDefinition> {
-    let Ok(rows) = sqlx::query(&format!(
+    let Ok(rows) = sql::query(&format!(
         "SELECT f.api_name FROM \"{schema}\".alcedocore_fields f
          JOIN \"{schema}\".alcedocore_collections c ON c.id = f.collection_id
          WHERE c.name = $1",
@@ -274,7 +275,7 @@ async fn add_fields(state: &AppState, app: &str, name: &str, fields: Vec<FieldDe
 }
 
 pub async fn collection_id(state: &AppState, app: &str, name: &str) -> Option<i64> {
-    let id: Option<i32> = sqlx::query_scalar(&format!(
+    let id: Option<i32> = sql::query_scalar(&format!(
         "SELECT id FROM \"{schema}\".alcedocore_collections WHERE name = $1",
         schema = schema_of(app)
     ))
@@ -447,7 +448,7 @@ async fn ensure_testing_collection(state: &AppState) {
 // ---------------------------------------------------------------- seed rows
 
 async fn customer_exists(state: &AppState, name: &str) -> bool {
-    sqlx::query_scalar::<_, i64>(
+    sql::query_scalar::<_, i64>(
         "SELECT COUNT(*) FROM crm010production.customers WHERE name = $1",
     )
     .bind(name)
@@ -499,7 +500,7 @@ async fn seed_crm_rows(state: &AppState) {
 }
 
 async fn seed_contact(state: &AppState, first: &str, last: &str, customer: Option<Uuid>) {
-    let exists: i64 = sqlx::query_scalar(
+    let exists: i64 = sql::query_scalar(
         "SELECT COUNT(*) FROM crm010production.contacts WHERE first_name = $1",
     )
     .bind(first)
@@ -542,7 +543,7 @@ async fn seed_helpdesk_rows(state: &AppState) {
         ("Globex billing", "closed", "low", "phone"),
     ] {
         let exists: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM helpdesk010production.tickets WHERE subject = $1")
+            sql::query_scalar("SELECT COUNT(*) FROM helpdesk010production.tickets WHERE subject = $1")
                 .bind(subject)
                 .fetch_one(&*state.database_pool)
                 .await
@@ -584,7 +585,7 @@ async fn seed_helpdesk_rows(state: &AppState) {
 async fn seed_customer_read_policy(state: &AppState) {
     let s = "crm010production";
 
-    let already: i64 = sqlx::query_scalar(&format!(
+    let already: i64 = sql::query_scalar(&format!(
         "SELECT COUNT(*) FROM \"{s}\".alcedocore_policies WHERE name = $1"
     ))
     .bind("fixture-customer-read")
@@ -603,7 +604,7 @@ async fn seed_customer_read_policy(state: &AppState) {
     let role_id: Uuid = Uuid::new_v4();
     let policy_id: Uuid = Uuid::new_v4();
 
-    sqlx::query(&format!(
+    sql::query(&format!(
         "INSERT INTO \"{s}\".alcedocore_roles (id, name, description, is_system) \
          VALUES ($1, $2, '', false)"
     ))
@@ -613,7 +614,7 @@ async fn seed_customer_read_policy(state: &AppState) {
     .await
     .expect("fixture: insert role");
 
-    sqlx::query(&format!(
+    sql::query(&format!(
         "INSERT INTO \"{s}\".alcedocore_user_roles (id, user_id, role_id) VALUES ($1, $2, $3)"
     ))
     .bind(Uuid::new_v4())
@@ -623,7 +624,7 @@ async fn seed_customer_read_policy(state: &AppState) {
     .await
     .expect("fixture: insert user role");
 
-    sqlx::query(&format!(
+    sql::query(&format!(
         "INSERT INTO \"{s}\".alcedocore_policies (id, name, description) VALUES ($1, $2, '')"
     ))
     .bind(policy_id)
@@ -632,7 +633,7 @@ async fn seed_customer_read_policy(state: &AppState) {
     .await
     .expect("fixture: insert policy");
 
-    sqlx::query(&format!(
+    sql::query(&format!(
         "INSERT INTO \"{s}\".alcedocore_role_policies (id, role_id, policy_id) \
          VALUES ($1, $2, $3)"
     ))
@@ -646,7 +647,7 @@ async fn seed_customer_read_policy(state: &AppState) {
     // Row filter: keep only customers the caller belongs to. `fields` stays
     // empty so every column is readable; the tests assert masking separately
     // by driving `ReadAccess::Restricted` directly.
-    sqlx::query(&format!(
+    sql::query(&format!(
         "INSERT INTO \"{s}\".alcedocore_policy_permissions \
          (id, policy_id, collection, action, fields, filter, field_validation) \
          VALUES ($1, $2, $3, 'read', '[]'::json, $4::json, '[]'::json)"
@@ -670,7 +671,7 @@ async fn seed_customer_read_policy(state: &AppState) {
 }
 
 pub async fn test_user_id(state: &AppState) -> Uuid {
-    sqlx::query_scalar::<_, Uuid>(
+    sql::query_scalar::<_, Uuid>(
         "SELECT id FROM alcedocore.alcedocore_users WHERE email = $1",
     )
     .bind(TEST_USER_EMAIL)
@@ -680,7 +681,7 @@ pub async fn test_user_id(state: &AppState) -> Uuid {
 }
 
 async fn seed_user_and_membership(state: &AppState, acme: Option<Uuid>) {
-    let user_id: Option<Uuid> = sqlx::query_scalar(
+    let user_id: Option<Uuid> = sql::query_scalar(
         "SELECT id FROM alcedocore.alcedocore_users WHERE email = $1",
     )
     .bind(TEST_USER_EMAIL)
@@ -693,7 +694,7 @@ async fn seed_user_and_membership(state: &AppState, acme: Option<Uuid>) {
         Some(id) => id,
         None => {
             let id = Uuid::new_v4();
-            sqlx::query(
+            sql::query(
                 "INSERT INTO alcedocore.alcedocore_users (id, email, password_hash, is_admin) \
                  VALUES ($1, $2, 'x', false)",
             )
@@ -711,7 +712,7 @@ async fn seed_user_and_membership(state: &AppState, acme: Option<Uuid>) {
     // Bind both sides as UUIDs. Binding a `String` here makes Postgres compare
     // `uuid = text`, which errors; swallowing that would report "no membership"
     // on every run and insert a duplicate each time.
-    let linked: i64 = sqlx::query_scalar(
+    let linked: i64 = sql::query_scalar(
         "SELECT COUNT(*) FROM crm010production.customers_users \
          WHERE \"user\" = $1 AND customer = $2",
     )
@@ -744,7 +745,7 @@ use serde_json::{Value, json};
 /// integer fails and silently yields `None`, which then seeds every foreign key
 /// as NULL.
 async fn customer_id(state: &AppState, name: &str) -> Option<Uuid> {
-    sqlx::query_scalar::<_, Uuid>("SELECT id FROM crm010production.customers WHERE name = $1")
+    sql::query_scalar::<_, Uuid>("SELECT id FROM crm010production.customers WHERE name = $1")
         .bind(name)
         .fetch_optional(&*state.database_pool)
         .await

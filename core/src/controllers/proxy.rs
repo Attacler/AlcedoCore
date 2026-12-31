@@ -1,3 +1,4 @@
+use crate::utils::sql;
 use std::time::Instant;
 
 use axum::{
@@ -140,17 +141,28 @@ async fn proxy_plugin(State(state): State<AppState>, req: Request) -> Response {
         return (StatusCode::INTERNAL_SERVER_ERROR, "Invalid request id").into_response();
     };
 
+    let keep_auth = parts.extensions.get::<AliasContext>().is_some();
     let mut headers = HeaderMap::new();
     for (name, value) in parts.headers.iter() {
+        if !keep_auth && name.as_str() == "authorization" {
+            continue;
+        }
         if should_strip(name) {
             continue;
         }
         headers.insert(name.clone(), value.clone());
     }
-    headers.insert(
-        HeaderName::from_static("x-request-id"),
-        header_value.clone(),
-    );
+    headers.insert(HeaderName::from_static("x-request-id"), header_value);
+
+    let identity = install.identity();
+    for (name, value) in [("x-app", identity.app), ("x-version", identity.version)] {
+        if let Some(value) = value.filter(|v| !v.is_empty()) {
+            if let Ok(v) = HeaderValue::from_str(&value) {
+                headers.insert(HeaderName::from_static(name), v);
+            }
+        }
+    }
+
     parts.headers = headers;
 
     // Static assets never call back into the core, so skip the cache write.
@@ -215,10 +227,7 @@ async fn proxy_plugin(State(state): State<AppState>, req: Request) -> Response {
         }
     };
 
-    let (mut upstream_parts, upstream_body) = upstream.into_parts();
-    upstream_parts
-        .headers
-        .insert(HeaderName::from_static("x-request-id"), header_value);
+    let (upstream_parts, upstream_body) = upstream.into_parts();
 
     Response::from_parts(upstream_parts, Body::new(upstream_body))
 }
@@ -248,9 +257,19 @@ async fn public_file_response(state: &AppState, install_id: i64, uri: &Uri) -> O
         relative,
         bytes.len()
     );
+    // index.html must always be revalidated (it references hashed assets);
+    // hashed assets are content-addressed and can be cached forever.
+    let cache_control = if relative.ends_with(".html") {
+        "no-cache"
+    } else {
+        "public, max-age=31536000, immutable"
+    };
     Some(
         (
-            [(axum::http::header::CONTENT_TYPE, mime)],
+            [
+                (axum::http::header::CONTENT_TYPE, mime),
+                (axum::http::header::CACHE_CONTROL, cache_control.to_string()),
+            ],
             Body::from(bytes),
         )
             .into_response(),
@@ -321,12 +340,13 @@ fn should_strip(name: &HeaderName) -> bool {
     is_hop_by_hop(name)
         || matches!(
             name.as_str(),
-            "host" | "authorization" | "x-alcedo-root" | "x-request-id" | "content-length"
+            "host" | "x-alcedo-root" | "x-request-id" | "content-length" | "x-plugin-user-id"
         )
 }
 
 #[cfg(test)]
 mod tests {
+    use super::sql;
     use super::{
         install_id_of, proxy_controller, public_file_response, public_path_of, should_strip,
         target_path,
@@ -403,7 +423,7 @@ mod tests {
         // Minimal fixture: catalog row + a disabled install. `enabled` is the
         // gate the header path used to skip, so this is the regression guard.
         // The 403 short-circuits before any upstream connection is attempted.
-        let app_version_id: i32 = sqlx::query_scalar(
+        let app_version_id: i32 = sql::query_scalar(
             "SELECT id FROM alcedocore.alcedocore_apps_versions ORDER BY id LIMIT 1",
         )
         .fetch_one(pool)
@@ -412,14 +432,14 @@ mod tests {
 
         // Clear any row a previously interrupted run left behind, otherwise the
         // unique slug constraint fails before the test even starts.
-        sqlx::query(
+        sql::query(
             "DELETE FROM alcedocore.alcedocore_plugins WHERE slug = 'proxy-disabled-fixture'",
         )
         .execute(pool)
         .await
         .unwrap();
 
-        let plugin_id: i32 = sqlx::query_scalar(
+        let plugin_id: i32 = sql::query_scalar(
             "INSERT INTO alcedocore.alcedocore_plugins (slug, plugin_type, registry_id) \
              VALUES ('proxy-disabled-fixture', 'dynamic', 0) RETURNING id",
         )
@@ -427,7 +447,7 @@ mod tests {
         .await
         .unwrap();
 
-        let install_id: i32 = sqlx::query_scalar(
+        let install_id: i32 = sql::query_scalar(
             "INSERT INTO alcedocore.alcedocore_plugins_installs \
              (plugin_id, app_version_id, plugin_version, enabled, deployment_id) \
              VALUES ($1, $2, '1.0.0', false, 'mock-1') RETURNING id",
@@ -451,7 +471,7 @@ mod tests {
 
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
 
-        sqlx::query("DELETE FROM alcedocore.alcedocore_plugins WHERE id = $1")
+        sql::query("DELETE FROM alcedocore.alcedocore_plugins WHERE id = $1")
             .bind(plugin_id)
             .execute(pool)
             .await
@@ -586,10 +606,12 @@ mod tests {
     }
 
     #[test]
-    fn strips_auth_and_hop_by_hop_headers() {
-        assert!(should_strip(&HeaderName::from_static("authorization")));
+    fn strips_hop_by_hop_headers() {
+        // `authorization` is not stripped unconditionally: the proxy loop
+        // forwards it only for route-alias hits; direct /p/* calls strip it.
         assert!(should_strip(&HeaderName::from_static("x-alcedo-root")));
         assert!(should_strip(&HeaderName::from_static("transfer-encoding")));
+        assert!(!should_strip(&HeaderName::from_static("authorization")));
         assert!(!should_strip(&HeaderName::from_static("content-type")));
     }
 }

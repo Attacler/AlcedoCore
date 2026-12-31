@@ -1,3 +1,4 @@
+use crate::utils::sql;
 use sea_query::Expr;
 use sqlx::{PgConnection, Postgres};
 use sqlx_migrator::error::Error;
@@ -98,7 +99,7 @@ impl Operation<Postgres> for M0017Operation {
             ("idx_alcedocore_system_logs_request_id", "request_id"),
             ("idx_alcedocore_system_logs_actor_id", "actor_id"),
         ] {
-            sqlx::query(&format!(
+            sql::query(&format!(
                 r#"CREATE INDEX IF NOT EXISTS "{name}" ON {schema}."alcedocore_system_logs" ({cols});"#
             ))
             .execute(&mut *connection)
@@ -113,13 +114,13 @@ impl Operation<Postgres> for M0017Operation {
             ("idx_alcedocore_collection_logs_collection_name", "collection_name"),
             ("idx_alcedocore_collection_logs_request_id", "request_id"),
         ] {
-            sqlx::query(&format!(
+            sql::query(&format!(
                 r#"CREATE INDEX IF NOT EXISTS "{name}" ON {schema}."alcedocore_collection_logs" ({cols});"#
             ))
             .execute(&mut *connection)
             .await?;
         }
-        sqlx::query(&format!(
+        sql::query(&format!(
             r#"CREATE INDEX IF NOT EXISTS "idx_alcedocore_collection_logs_item_id" ON {schema}."alcedocore_collection_logs" USING gin(item_id);"#
         ))
         .execute(&mut *connection)
@@ -131,7 +132,7 @@ impl Operation<Postgres> for M0017Operation {
     async fn down(&self, connection: &mut PgConnection) -> Result<(), Error> {
         let schema = quote(&self.app_context.schema_name());
         for table in ["alcedocore_collection_logs", "alcedocore_system_logs"] {
-            sqlx::query(&format!(
+            sql::query(&format!(
                 r#"DROP TABLE IF EXISTS {schema}."{table}" CASCADE;"#
             ))
             .execute(&mut *connection)

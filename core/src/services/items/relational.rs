@@ -9,6 +9,7 @@
 //! relation carries a target app which is used to resolve the target schema
 //! (`{app}010{version}`) for reads and nested writes.
 
+use crate::utils::sql;
 use std::collections::HashMap;
 
 use futures::future::BoxFuture;
@@ -618,7 +619,7 @@ async fn sync_item_files(
     }
     let schema = quote(&ctx.schema_name());
     for (field_name, ids) in files {
-        sqlx::query(&format!(
+        sql::query(&format!(
             r#"DELETE FROM {schema}.alcedocore_item_files
                WHERE item_id = $1::uuid AND field_name = $2"#
         ))
@@ -628,7 +629,7 @@ async fn sync_item_files(
         .await?;
 
         for (position, file_id) in ids.iter().enumerate() {
-            sqlx::query(&format!(
+            sql::query(&format!(
                 r#"INSERT INTO {schema}.alcedocore_item_files
                    (item_id, collection_name, field_name, file_id, ordinal_position)
                    VALUES ($1::uuid, $2, $3, $4::uuid, $5)
@@ -712,7 +713,7 @@ mod integration_tests {
     /// in-memory schema, which `get_app_state` does not populate). Mirrors the
     /// helpers in `permissions/create.rs` / `update.rs`.
     async fn inject_schema_meta(state: &AppState, schema_name: &str) {
-        let rows = sqlx::query(&format!(
+        let rows = sql::query(&format!(
             "SELECT id, app_name, app_version, \"table\", name FROM \"{schema_name}\".alcedocore_collections"
         ))
         .fetch_all(&*state.database_pool)
@@ -758,7 +759,7 @@ mod integration_tests {
     }
 
     async fn collection_id(state: &AppState, schema: &str, table: &str) -> Option<i32> {
-        sqlx::query_scalar(&format!(
+        sql::query_scalar(&format!(
             "SELECT id FROM \"{schema}\".alcedocore_collections WHERE \"table\" = $1 ORDER BY id LIMIT 1"
         ))
         .bind(table)
@@ -822,7 +823,7 @@ mod integration_tests {
             format!("DELETE FROM \"{s}\".tickets WHERE subject LIKE 'nt-{marker}%'"),
         ];
         for sql in statements {
-            let _ = sqlx::query(&sql).execute(&*state.database_pool).await;
+            let _ = sql::query(&sql).execute(&*state.database_pool).await;
         }
     }
 
@@ -834,7 +835,7 @@ mod integration_tests {
         let email = format!("nested-perm-{marker}@test.local");
         let role_name = format!("nested-perm-{marker}");
 
-        sqlx::query(
+        sql::query(
             "INSERT INTO alcedocore.alcedocore_users (id, email, password_hash, is_admin) \
              VALUES ($1, $2, 'x', false)",
         )
@@ -844,7 +845,7 @@ mod integration_tests {
         .await
         .expect("insert test user");
 
-        sqlx::query(&format!(
+        sql::query(&format!(
             "INSERT INTO \"{s}\".alcedocore_roles (id, name, description, is_system) \
              VALUES ($1, $2, '', false)"
         ))
@@ -854,7 +855,7 @@ mod integration_tests {
         .await
         .expect("insert test role");
 
-        sqlx::query(&format!(
+        sql::query(&format!(
             "INSERT INTO \"{s}\".alcedocore_user_roles (id, user_id, role_id) VALUES ($1, $2, $3)"
         ))
         .bind(Uuid::new_v4())
@@ -886,7 +887,7 @@ mod integration_tests {
         let policy_id = Uuid::new_v4();
         let policy_name = format!("nested-perm-{marker}-{}", policy_id);
 
-        sqlx::query(&format!(
+        sql::query(&format!(
             "INSERT INTO \"{schema}\".alcedocore_policies (id, name, description) VALUES ($1, $2, '')"
         ))
         .bind(policy_id)
@@ -895,7 +896,7 @@ mod integration_tests {
         .await
         .expect("insert policy");
 
-        sqlx::query(&format!(
+        sql::query(&format!(
             "INSERT INTO \"{schema}\".alcedocore_role_policies (id, role_id, policy_id) VALUES ($1, $2, $3)"
         ))
         .bind(Uuid::new_v4())
@@ -905,7 +906,7 @@ mod integration_tests {
         .await
         .expect("insert role policy");
 
-        sqlx::query(&format!(
+        sql::query(&format!(
             "INSERT INTO \"{schema}\".alcedocore_policy_permissions \
              (id, policy_id, collection, action, fields, filter, field_validation) \
              VALUES ($1, $2, $3, $4, $5::json, $6::json, $7::json)"
@@ -925,7 +926,7 @@ mod integration_tests {
     }
 
     async fn count_tickets_subject(state: &AppState, subject: &str) -> i64 {
-        sqlx::query_scalar(&format!(
+        sql::query_scalar(&format!(
             "SELECT COUNT(*) FROM \"{HELPDESK_SCHEMA}\".tickets WHERE subject = $1"
         ))
         .bind(subject)
@@ -935,7 +936,7 @@ mod integration_tests {
     }
 
     async fn count_comments_for_subject(state: &AppState, subject: &str, body: &str) -> i64 {
-        sqlx::query_scalar(&format!(
+        sql::query_scalar(&format!(
             "SELECT COUNT(*) FROM \"{HELPDESK_SCHEMA}\".ticket_comments c \
              JOIN \"{HELPDESK_SCHEMA}\".tickets t ON t.id = c.ticket \
              WHERE t.subject = $1 AND c.body = $2"
@@ -989,7 +990,7 @@ mod integration_tests {
     }
 
     async fn insert_ticket(state: &AppState, subject: &str) -> Uuid {
-        sqlx::query_scalar(&format!(
+        sql::query_scalar(&format!(
             "INSERT INTO \"{HELPDESK_SCHEMA}\".tickets (subject, status) VALUES ($1, 'open') RETURNING id"
         ))
         .bind(subject)
@@ -999,7 +1000,7 @@ mod integration_tests {
     }
 
     async fn ticket_subject(state: &AppState, id: Uuid) -> Option<String> {
-        sqlx::query_scalar(&format!(
+        sql::query_scalar(&format!(
             "SELECT subject FROM \"{HELPDESK_SCHEMA}\".tickets WHERE id = $1"
         ))
         .bind(id)
@@ -1205,7 +1206,7 @@ mod integration_tests {
 
         let subject = "nt-o2mupd";
         let ticket = insert_ticket(&state, subject).await;
-        let comment: Uuid = sqlx::query_scalar(&format!(
+        let comment: Uuid = sql::query_scalar(&format!(
             "INSERT INTO \"{HELPDESK_SCHEMA}\".ticket_comments (body, ticket) VALUES ('orig', $1) RETURNING id"
         ))
         .bind(ticket)
@@ -1239,7 +1240,7 @@ mod integration_tests {
             matches!(err, AlcedoError::Forbidden(_, _)),
             "nested o2m child update must be enforced on ticket_comments: {err:?}"
         );
-        let body_after: String = sqlx::query_scalar(&format!(
+        let body_after: String = sql::query_scalar(&format!(
             "SELECT body FROM \"{HELPDESK_SCHEMA}\".ticket_comments WHERE id = $1"
         ))
         .bind(comment)
@@ -1268,7 +1269,7 @@ mod integration_tests {
         update_nested(&state, &ctx, "tickets", ticket.to_string(), body)
             .await
             .expect("with a child update grant the nested o2m update must succeed");
-        let body_after: String = sqlx::query_scalar(&format!(
+        let body_after: String = sql::query_scalar(&format!(
             "SELECT body FROM \"{HELPDESK_SCHEMA}\".ticket_comments WHERE id = $1"
         ))
         .bind(comment)
@@ -1299,7 +1300,7 @@ mod integration_tests {
 
         let subject = "nt-o2mdel";
         let ticket = insert_ticket(&state, subject).await;
-        let comment: Uuid = sqlx::query_scalar(&format!(
+        let comment: Uuid = sql::query_scalar(&format!(
             "INSERT INTO \"{HELPDESK_SCHEMA}\".ticket_comments (body, ticket) VALUES ('doomed', $1) RETURNING id"
         ))
         .bind(ticket)
@@ -1333,7 +1334,7 @@ mod integration_tests {
             matches!(err, AlcedoError::Forbidden(_, _)),
             "nested o2m delete must be enforced on ticket_comments: {err:?}"
         );
-        let remaining: i64 = sqlx::query_scalar(&format!(
+        let remaining: i64 = sql::query_scalar(&format!(
             "SELECT COUNT(*) FROM \"{HELPDESK_SCHEMA}\".ticket_comments WHERE id = $1"
         ))
         .bind(comment)
@@ -1359,7 +1360,7 @@ mod integration_tests {
         update_nested(&state, &ctx, "tickets", ticket.to_string(), body)
             .await
             .expect("with a child delete grant the nested o2m delete must succeed");
-        let remaining: i64 = sqlx::query_scalar(&format!(
+        let remaining: i64 = sql::query_scalar(&format!(
             "SELECT COUNT(*) FROM \"{HELPDESK_SCHEMA}\".ticket_comments WHERE id = $1"
         ))
         .bind(comment)
@@ -1628,7 +1629,7 @@ mod integration_tests {
 
         cleanup_marker(&state, "xapp").await;
         // Remove the customer row this test created.
-        let _ = sqlx::query(&format!(
+        let _ = sql::query(&format!(
             "DELETE FROM \"{CRM_SCHEMA}\".customers WHERE name = 'nt-xapp Co'"
         ))
         .execute(&*state.database_pool)
@@ -1669,7 +1670,7 @@ mod integration_tests {
         // `to` through the bare o2m array form (`assign_children`).
         let from_id = insert_ticket(&state, "nt-o2massign-from").await;
         let to_id = insert_ticket(&state, "nt-o2massign-to").await;
-        let comment_id: Uuid = sqlx::query_scalar(&format!(
+        let comment_id: Uuid = sql::query_scalar(&format!(
             "INSERT INTO \"{HELPDESK_SCHEMA}\".ticket_comments (body, ticket) VALUES ('move-me', $1) RETURNING id"
         ))
         .bind(from_id)
@@ -1688,7 +1689,7 @@ mod integration_tests {
             "assigning a child must be enforced on ticket_comments: {err:?}"
         );
 
-        let owner: Option<Uuid> = sqlx::query_scalar(&format!(
+        let owner: Option<Uuid> = sql::query_scalar(&format!(
             "SELECT ticket FROM \"{HELPDESK_SCHEMA}\".ticket_comments WHERE id = $1"
         ))
         .bind(comment_id)
@@ -1718,7 +1719,7 @@ mod integration_tests {
         update_nested(&state, &ctx, "tickets", to_id.to_string(), body)
             .await
             .expect("with a child update grant the assignment must succeed");
-        let owner: Option<Uuid> = sqlx::query_scalar(&format!(
+        let owner: Option<Uuid> = sql::query_scalar(&format!(
             "SELECT ticket FROM \"{HELPDESK_SCHEMA}\".ticket_comments WHERE id = $1"
         ))
         .bind(comment_id)
@@ -1755,7 +1756,7 @@ mod integration_tests {
     async fn seed_role_in(state: &AppState, schema: &str, marker: &str, user_id: Uuid) -> Uuid {
         let role_id = Uuid::new_v4();
         let role_name = format!("nested-perm-{marker}");
-        sqlx::query(&format!(
+        sql::query(&format!(
             "INSERT INTO \"{schema}\".alcedocore_roles (id, name, description, is_system) \
              VALUES ($1, $2, '', false)"
         ))
@@ -1765,7 +1766,7 @@ mod integration_tests {
         .await
         .expect("insert test role in target schema");
 
-        sqlx::query(&format!(
+        sql::query(&format!(
             "INSERT INTO \"{schema}\".alcedocore_user_roles (id, user_id, role_id) VALUES ($1, $2, $3)"
         ))
         .bind(Uuid::new_v4())
@@ -1798,7 +1799,7 @@ mod integration_tests {
         let policy_id = Uuid::new_v4();
         let policy_name = format!("nested-perm-{marker}-{}", policy_id);
 
-        sqlx::query(&format!(
+        sql::query(&format!(
             "INSERT INTO \"{schema}\".alcedocore_policies (id, name, description) VALUES ($1, $2, '')"
         ))
         .bind(policy_id)
@@ -1807,7 +1808,7 @@ mod integration_tests {
         .await
         .expect("insert policy");
 
-        sqlx::query(&format!(
+        sql::query(&format!(
             "INSERT INTO \"{schema}\".alcedocore_role_policies (id, role_id, policy_id) VALUES ($1, $2, $3)"
         ))
         .bind(Uuid::new_v4())
@@ -1817,7 +1818,7 @@ mod integration_tests {
         .await
         .expect("insert role policy");
 
-        sqlx::query(&format!(
+        sql::query(&format!(
             "INSERT INTO \"{schema}\".alcedocore_policy_permissions \
              (id, policy_id, collection, action, fields, filter, field_validation) \
              VALUES ($1, $2, $3, $4, $5::json, $6::json, $7::json)"

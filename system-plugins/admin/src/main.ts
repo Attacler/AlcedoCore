@@ -19,6 +19,11 @@ import { useAppContextStore } from "./stores/appContext";
 if (!(window as any).FilterBuilder) {
     (window as any).FilterBuilder = FilterBuilder;
 }
+// Expose the admin's shared TableView (DataTable wrapper) so plugins can use it
+import TableView from "./views/TableView.vue";
+if (!(window as any).AlcedoTableView) {
+    (window as any).AlcedoTableView = TableView;
+}
 
 // Intercept fetch globally — inject app context headers and redirect to login on 401
 const origFetch = window.fetch.bind(window);
@@ -28,7 +33,8 @@ window.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
     const headers = new Headers(baseHeaders);
     const ctx = getAppHeaders();
     if (ctx.app && !headers.has("X-App")) headers.set("X-App", ctx.app);
-    if (ctx.version && !headers.has("X-Version")) headers.set("X-Version", ctx.version);
+    if (ctx.version && !headers.has("X-Version"))
+        headers.set("X-Version", ctx.version);
     return origFetch(input, { ...init, headers }).then((res) => {
         if (res.status === 401 && !res.url.includes("/api/auth/login")) {
             window.location.hash = "#/login";

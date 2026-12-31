@@ -1,3 +1,4 @@
+use crate::utils::sql;
 use futures::FutureExt;
 use sea_query::Expr;
 use sqlx::{PgConnection, Postgres};
@@ -66,7 +67,7 @@ impl Operation<Postgres> for M0008Operation {
     }
 
     async fn down(&self, connection: &mut PgConnection) -> Result<(), Error> {
-        sqlx::query("DROP TABLE IF EXISTS alcedocore_registries CASCADE;")
+        sql::query("DROP TABLE IF EXISTS alcedocore_registries CASCADE;")
             .execute(connection)
             .await
             .unwrap();
@@ -88,7 +89,9 @@ impl Migration<Postgres> for M0008Migration {
     }
 
     fn parents(&self) -> Vec<Box<dyn Migration<Postgres>>> {
-        vec![]
+        vec![Box::new(super::m00007_activity_logs::M0007Migration {
+            app_context: self.app_context.clone(),
+        })]
     }
 
     fn operations(&self) -> Vec<Box<dyn Operation<Postgres>>> {

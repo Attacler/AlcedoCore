@@ -16,6 +16,7 @@
 //! re-rooted at the related collection and checked with a batched `pk IN (...)`
 //! query. Nothing is written if it fails.
 
+use crate::utils::sql;
 use std::cmp::Ordering;
 use std::collections::HashSet;
 
@@ -1077,7 +1078,7 @@ mod integration_tests {
     /// in-memory schema, which `get_app_state` does not populate). Mirrors the
     /// helper in `read.rs`.
     async fn inject_schema_meta(state: &AppState, schema_name: &str) -> Option<i64> {
-        let rows = sqlx::query(&format!(
+        let rows = sql::query(&format!(
             "SELECT id, app_name, app_version, \"table\", name FROM \"{schema_name}\".alcedocore_collections"
         ))
         .fetch_all(&*state.database_pool)
@@ -1131,7 +1132,7 @@ mod integration_tests {
     }
 
     async fn collection_id(state: &AppState, schema: &str, table: &str) -> Option<i32> {
-        sqlx::query_scalar(&format!(
+        sql::query_scalar(&format!(
             "SELECT id FROM \"{schema}\".alcedocore_collections WHERE \"table\" = $1 ORDER BY id LIMIT 1"
         ))
         .bind(table)
@@ -1169,7 +1170,7 @@ mod integration_tests {
             format!("DELETE FROM \"{s}\".tickets WHERE subject LIKE 'ct-{marker}%'"),
         ];
         for sql in statements {
-            let _ = sqlx::query(&sql).execute(&*state.database_pool).await;
+            let _ = sql::query(&sql).execute(&*state.database_pool).await;
         }
     }
 
@@ -1187,7 +1188,7 @@ mod integration_tests {
         let email = format!("create-perm-{marker}@test.local");
         let role_name = format!("create-perm-{marker}");
 
-        sqlx::query(
+        sql::query(
             "INSERT INTO alcedocore.alcedocore_users (id, email, password_hash, is_admin) \
              VALUES ($1, $2, 'x', false)",
         )
@@ -1197,7 +1198,7 @@ mod integration_tests {
         .await
         .expect("insert test user");
 
-        sqlx::query(&format!(
+        sql::query(&format!(
             "INSERT INTO \"{s}\".alcedocore_roles (id, name, description, is_system) \
              VALUES ($1, $2, '', false)"
         ))
@@ -1207,7 +1208,7 @@ mod integration_tests {
         .await
         .expect("insert test role");
 
-        sqlx::query(&format!(
+        sql::query(&format!(
             "INSERT INTO \"{s}\".alcedocore_user_roles (id, user_id, role_id) VALUES ($1, $2, $3)"
         ))
         .bind(Uuid::new_v4())
@@ -1237,7 +1238,7 @@ mod integration_tests {
         let policy_id = Uuid::new_v4();
         let policy_name = format!("create-perm-{marker}-{}", policy_id);
 
-        sqlx::query(&format!(
+        sql::query(&format!(
             "INSERT INTO \"{s}\".alcedocore_policies (id, name, description) VALUES ($1, $2, '')"
         ))
         .bind(policy_id)
@@ -1246,7 +1247,7 @@ mod integration_tests {
         .await
         .expect("insert policy");
 
-        sqlx::query(&format!(
+        sql::query(&format!(
             "INSERT INTO \"{s}\".alcedocore_role_policies (id, role_id, policy_id) VALUES ($1, $2, $3)"
         ))
         .bind(Uuid::new_v4())
@@ -1256,7 +1257,7 @@ mod integration_tests {
         .await
         .expect("insert role policy");
 
-        sqlx::query(&format!(
+        sql::query(&format!(
             "INSERT INTO \"{s}\".alcedocore_policy_permissions \
              (id, policy_id, collection, action, fields, filter, field_validation) \
              VALUES ($1, $2, $3, 'create', $4::json, '[]'::json, $5::json)"
@@ -1277,7 +1278,7 @@ mod integration_tests {
     }
 
     async fn count_products_named(state: &AppState, name: &str) -> i64 {
-        sqlx::query_scalar(&format!(
+        sql::query_scalar(&format!(
             "SELECT COUNT(*) FROM \"{HELPDESK_SCHEMA}\".products WHERE name = $1"
         ))
         .bind(name)
@@ -1287,7 +1288,7 @@ mod integration_tests {
     }
 
     async fn count_tickets_subject(state: &AppState, subject: &str) -> i64 {
-        sqlx::query_scalar(&format!(
+        sql::query_scalar(&format!(
             "SELECT COUNT(*) FROM \"{HELPDESK_SCHEMA}\".tickets WHERE subject = $1"
         ))
         .bind(subject)
@@ -1853,13 +1854,13 @@ mod integration_tests {
             return;
         }
 
-        let acme: Option<Uuid> = sqlx::query_scalar(
+        let acme: Option<Uuid> = sql::query_scalar(
             "SELECT id FROM crm010production.customers WHERE name = 'Acme Corp' LIMIT 1",
         )
         .fetch_optional(&*state.database_pool)
         .await
         .unwrap();
-        let other: Option<Uuid> = sqlx::query_scalar(
+        let other: Option<Uuid> = sql::query_scalar(
             "SELECT id FROM crm010production.customers WHERE name <> 'Acme Corp' LIMIT 1",
         )
         .fetch_optional(&*state.database_pool)
@@ -1939,13 +1940,13 @@ mod integration_tests {
             return;
         }
 
-        let acme: Option<Uuid> = sqlx::query_scalar(
+        let acme: Option<Uuid> = sql::query_scalar(
             "SELECT id FROM crm010production.customers WHERE name = 'Acme Corp' LIMIT 1",
         )
         .fetch_optional(&*state.database_pool)
         .await
         .unwrap();
-        let other: Option<Uuid> = sqlx::query_scalar(
+        let other: Option<Uuid> = sql::query_scalar(
             "SELECT id FROM crm010production.customers WHERE name <> 'Acme Corp' LIMIT 1",
         )
         .fetch_optional(&*state.database_pool)
@@ -2202,7 +2203,7 @@ mod integration_tests {
             return;
         }
 
-        let acme: Option<Uuid> = sqlx::query_scalar(
+        let acme: Option<Uuid> = sql::query_scalar(
             "SELECT id FROM crm010production.customers WHERE name = 'Acme Corp' LIMIT 1",
         )
         .fetch_optional(&*state.database_pool)
@@ -2402,7 +2403,7 @@ mod integration_tests {
 
         // Global admin.
         let admin_id: Option<Uuid> =
-            sqlx::query_scalar("SELECT id FROM alcedocore.alcedocore_users WHERE is_admin = true LIMIT 1")
+            sql::query_scalar("SELECT id FROM alcedocore.alcedocore_users WHERE is_admin = true LIMIT 1")
                 .fetch_optional(&*state.database_pool)
                 .await
                 .unwrap();
@@ -2547,7 +2548,7 @@ mod integration_tests {
 
         // Global admin resolves to Unrestricted too.
         let admin_id: Option<Uuid> =
-            sqlx::query_scalar("SELECT id FROM alcedocore.alcedocore_users WHERE is_admin = true LIMIT 1")
+            sql::query_scalar("SELECT id FROM alcedocore.alcedocore_users WHERE is_admin = true LIMIT 1")
                 .fetch_optional(&*state.database_pool)
                 .await
                 .unwrap();
@@ -2743,13 +2744,13 @@ mod integration_tests {
             return;
         }
 
-        let acme: Option<Uuid> = sqlx::query_scalar(
+        let acme: Option<Uuid> = sql::query_scalar(
             "SELECT id FROM crm010production.customers WHERE name = 'Acme Corp' LIMIT 1",
         )
         .fetch_optional(&*state.database_pool)
         .await
         .unwrap();
-        let other: Option<Uuid> = sqlx::query_scalar(
+        let other: Option<Uuid> = sql::query_scalar(
             "SELECT id FROM crm010production.customers WHERE name <> 'Acme Corp' LIMIT 1",
         )
         .fetch_optional(&*state.database_pool)

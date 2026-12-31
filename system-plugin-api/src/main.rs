@@ -23,8 +23,6 @@ struct PluginConfig {
     #[serde(default)]
     min_core_version: Option<String>,
     #[serde(default)]
-    env: std::collections::HashMap<String, String>,
-    #[serde(default)]
     accessable_url: Option<String>,
 }
 

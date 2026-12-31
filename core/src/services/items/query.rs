@@ -1,3 +1,4 @@
+use crate::utils::sql;
 use rand::{Rng, distr::Alphanumeric};
 use sea_query::{
     Alias, Condition, Expr, ExprTrait, JoinType, Order, PostgresQueryBuilder, SelectStatement,
@@ -2131,7 +2132,7 @@ mod tests {
     }
 
     async fn inject_customers_meta(state: &AppState) -> Option<i64> {
-        let rows = sqlx::query(&format!(
+        let rows = sql::query(&format!(
             "SELECT id, app_name, app_version, \"table\", name FROM \"{CRM_SCHEMA}\".alcedocore_collections"
         ))
         .fetch_all(&*state.database_pool)
@@ -2181,7 +2182,7 @@ mod tests {
     }
 
     async fn count_contacts(state: &AppState, predicate: &str) -> Option<i64> {
-        sqlx::query_scalar::<_, i64>(&format!(
+        sql::query_scalar::<_, i64>(&format!(
             "SELECT COUNT(*)::bigint FROM \"{CRM_SCHEMA}\".contacts WHERE {predicate}"
         ))
         .fetch_one(&*state.database_pool)
@@ -2279,7 +2280,7 @@ mod tests {
             return;
         }
 
-        let user_id = sqlx::query_scalar::<_, uuid::Uuid>(
+        let user_id = sql::query_scalar::<_, uuid::Uuid>(
             "SELECT id FROM alcedocore.alcedocore_users WHERE email = 'customer@acme.example'",
         )
         .fetch_optional(&*state.database_pool)
@@ -2292,7 +2293,7 @@ mod tests {
 
         // The caller can see every customer they are a member of (which may be
         // more than Acme). Derive the visible set from `customers_users`.
-        let visible_ids: Vec<String> = sqlx::query_scalar::<_, uuid::Uuid>(&format!(
+        let visible_ids: Vec<String> = sql::query_scalar::<_, uuid::Uuid>(&format!(
             "SELECT customer FROM \"{CRM_SCHEMA}\".customers_users WHERE \"user\" = $1"
         ))
         .bind(user_id)
@@ -2476,7 +2477,7 @@ mod tests {
     }
 
     async fn testing_schema_seeded(state: &AppState) -> bool {
-        sqlx::query_scalar(
+        sql::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM information_schema.tables \
              WHERE table_schema = $1 AND table_name = 'cases')",
         )
@@ -2536,7 +2537,7 @@ mod tests {
 
     async fn cleanup_cases(state: &AppState, ids: &[String]) {
         for id in ids {
-            sqlx::query(&format!(
+            sql::query(&format!(
                 "DELETE FROM \"{TEST_SCHEMA}\".cases WHERE id = $1"
             ))
             .bind(uuid::Uuid::parse_str(id).unwrap())
@@ -2633,7 +2634,7 @@ mod tests {
         assert!(matches!(err, AlcedoError::InvalidInput(_, _)), "{err}");
 
         // the table must still be there
-        let exists: bool = sqlx::query_scalar(
+        let exists: bool = sql::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM information_schema.tables \
              WHERE table_schema = $1 AND table_name = 'cases')",
         )
@@ -2769,12 +2770,12 @@ mod tests {
     async fn cleanup_count_customers(state: &AppState, ids: &[String]) {
         for id in ids {
             let pk = uuid::Uuid::parse_str(id).unwrap();
-            sqlx::query("DELETE FROM crm010production.contacts WHERE customer = $1")
+            sql::query("DELETE FROM crm010production.contacts WHERE customer = $1")
                 .bind(pk)
                 .execute(&*state.database_pool)
                 .await
                 .unwrap();
-            sqlx::query("DELETE FROM crm010production.customers WHERE id = $1")
+            sql::query("DELETE FROM crm010production.customers WHERE id = $1")
                 .bind(pk)
                 .execute(&*state.database_pool)
                 .await
@@ -3001,12 +3002,12 @@ mod tests {
     async fn cleanup_sum_customers(state: &AppState, ids: &[String]) {
         for id in ids {
             let pk = uuid::Uuid::parse_str(id).unwrap();
-            sqlx::query("DELETE FROM crm010production.contacts WHERE customer = $1")
+            sql::query("DELETE FROM crm010production.contacts WHERE customer = $1")
                 .bind(pk)
                 .execute(&*state.database_pool)
                 .await
                 .unwrap();
-            sqlx::query("DELETE FROM crm010production.customers WHERE id = $1")
+            sql::query("DELETE FROM crm010production.customers WHERE id = $1")
                 .bind(pk)
                 .execute(&*state.database_pool)
                 .await

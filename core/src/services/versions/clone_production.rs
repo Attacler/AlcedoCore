@@ -1,3 +1,4 @@
+use crate::utils::sql;
 use sqlx::{Acquire, Executor, PgConnection, PgPool};
 use std::error::Error as StdError;
 use std::time::Instant;
@@ -86,7 +87,9 @@ pub(crate) fn exec_multi<'a>(
 ) -> std::pin::Pin<
     Box<dyn std::future::Future<Output = Result<sqlx::postgres::PgQueryResult, sqlx::Error>> + Send + 'a>,
 > {
-    Box::pin(conn.execute(sqlx::raw_sql(sql)))
+    // AssertSqlSafe<String> is fully owned, so the returned future doesn't
+    // capture the `&'a str` (sqlx 0.9 requires audited SQL strings).
+    Box::pin(conn.execute(sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_string()))))
 }
 
 /// Serial columns of a whole schema: (table, column, source sequence name).
@@ -94,7 +97,7 @@ async fn serial_cols_schema(
     conn: &mut PgConnection,
     schema: &str,
 ) -> Result<Vec<(String, String, String)>, Box<dyn StdError + Send + Sync>> {
-    Ok(sqlx::query_as(
+    Ok(sql::query_as(
         "SELECT table_name, column_name, substring(column_default from 'nextval\\(''([^'']+)''') \
          FROM information_schema.columns \
          WHERE table_schema = $1 AND column_default LIKE 'nextval%'",
@@ -109,7 +112,7 @@ async fn identity_cols_schema(
     conn: &mut PgConnection,
     schema: &str,
 ) -> Result<Vec<(String, String)>, Box<dyn StdError + Send + Sync>> {
-    Ok(sqlx::query_as(
+    Ok(sql::query_as(
         "SELECT table_name, column_name FROM information_schema.columns \
          WHERE table_schema = $1 AND is_identity = 'YES'",
     )
@@ -200,7 +203,7 @@ pub async fn copy_set_tables(
     pool: &PgPool,
     schema: &str,
 ) -> Result<Vec<String>, Box<dyn StdError + Send + Sync>> {
-    let tables: Vec<(String,)> = sqlx::query_as(
+    let tables: Vec<(String,)> = sql::query_as(
         "SELECT table_name FROM information_schema.tables
          WHERE table_schema = $1 AND table_type = 'BASE TABLE'",
     )
@@ -225,7 +228,7 @@ async fn field_type_map(
     schema: &str,
 ) -> Result<std::collections::HashMap<(String, String), String>, Box<dyn StdError + Send + Sync>>
 {
-    let rows: Vec<(String, String, Option<String>)> = sqlx::query_as(&format!(
+    let rows: Vec<(String, String, Option<String>)> = sql::query_as(&format!(
         "SELECT c.\"table\", f.api_name, f.options->>'type' \
          FROM {} f JOIN {} c ON c.id = f.collection_id",
         qtable(schema, "alcedocore_fields"),
@@ -254,7 +257,7 @@ pub async fn missing_user_columns_sql(
     target_schema: &str,
     only_tables: Option<&[String]>,
 ) -> Result<String, Box<dyn StdError + Send + Sync>> {
-    let rows: Vec<(String, String, String, bool, Option<String>)> = sqlx::query_as(
+    let rows: Vec<(String, String, String, bool, Option<String>)> = sql::query_as(
         "SELECT src.relname, a.attname, format_type(a.atttypid, a.atttypmod), a.attnotnull, \
                 pg_get_expr(d.adbin, d.adrelid) \
          FROM pg_attribute a \
@@ -336,7 +339,7 @@ pub async fn missing_user_fks(
     target_schema: &str,
     only_tables: Option<&[String]>,
 ) -> Result<Vec<(String, String, String, String, String)>, Box<dyn StdError + Send + Sync>> {
-    let rows: Vec<(String, String, String, String, String)> = sqlx::query_as(
+    let rows: Vec<(String, String, String, String, String)> = sql::query_as(
         "SELECT cl.relname, c.conname, pg_get_constraintdef(c.oid), rn.nspname, rl.relname \
          FROM pg_constraint c \
          JOIN pg_class cl ON cl.oid = c.conrelid \
@@ -376,11 +379,11 @@ pub async fn add_fk_not_valid_fallback(
     conn: &mut PgConnection,
     add_sql: &str,
 ) -> Result<(), Box<dyn StdError + Send + Sync>> {
-    sqlx::query("SAVEPOINT alcedo_add_fk")
+    sql::query("SAVEPOINT alcedo_add_fk")
         .execute(&mut *conn)
         .await?;
-    if sqlx::query(add_sql).execute(&mut *conn).await.is_err() {
-        sqlx::query("ROLLBACK TO SAVEPOINT alcedo_add_fk")
+    if sql::query(add_sql).execute(&mut *conn).await.is_err() {
+        sql::query("ROLLBACK TO SAVEPOINT alcedo_add_fk")
             .execute(&mut *conn)
             .await?;
         let fallback = if add_sql.trim_end().ends_with("NOT VALID") {
@@ -388,9 +391,9 @@ pub async fn add_fk_not_valid_fallback(
         } else {
             format!("{} NOT VALID", add_sql)
         };
-        sqlx::query(&fallback).execute(&mut *conn).await?;
+        sql::query(&fallback).execute(&mut *conn).await?;
     }
-    sqlx::query("RELEASE SAVEPOINT alcedo_add_fk")
+    sql::query("RELEASE SAVEPOINT alcedo_add_fk")
         .execute(&mut *conn)
         .await?;
     Ok(())
@@ -419,7 +422,7 @@ pub async fn apply_missing_user_fks(
             qident(ref_schema_mapped.trim_end_matches('.')),
             qident(&ref_table)
         );
-        let (exists,): (bool,) = sqlx::query_as("SELECT to_regclass($1) IS NOT NULL")
+        let (exists,): (bool,) = sql::query_as("SELECT to_regclass($1) IS NOT NULL")
             .bind(&ref_q)
             .fetch_one(&mut *conn)
             .await?;
@@ -460,7 +463,7 @@ async fn schema_meta_conn(
     conn: &mut PgConnection,
     schema: &str,
 ) -> Result<(Vec<String>, Vec<(String, String, String)>, Vec<(String, String)>), Box<dyn StdError + Send + Sync>> {
-    let rows: Vec<(String, Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
+    let rows: Vec<(String, Option<String>, Option<String>, Option<String>)> = sql::query_as(
         "SELECT 't'::text AS kind, t.table_name AS a, NULL::text AS b, NULL::text AS c \
          FROM information_schema.tables t WHERE t.table_schema = $1 AND t.table_type = 'BASE TABLE' \
          UNION ALL \
@@ -492,7 +495,7 @@ async fn schema_tables_conn(
     conn: &mut PgConnection,
     schema: &str,
 ) -> Result<Vec<String>, Box<dyn StdError + Send + Sync>> {
-    let tables: Vec<(String,)> = sqlx::query_as(
+    let tables: Vec<(String,)> = sql::query_as(
         "SELECT table_name FROM information_schema.tables
          WHERE table_schema = $1 AND table_type = 'BASE TABLE' ORDER BY table_name",
     )
@@ -511,7 +514,7 @@ async fn source_schema_fks(
     schema: &str,
     tables: &[String],
 ) -> Result<Vec<(String, String, String)>, Box<dyn StdError + Send + Sync>> {
-    Ok(sqlx::query_as(
+    Ok(sql::query_as(
         "SELECT cl.relname, pg_get_constraintdef(c.oid), rl.relname \
          FROM pg_constraint c \
          JOIN pg_class cl ON cl.oid = c.conrelid \
@@ -535,7 +538,7 @@ async fn copy_one_batch(
     limit: i64,
     offset: i64,
 ) -> Result<(), Box<dyn StdError + Send + Sync>> {
-    sqlx::query(&format!(
+    sql::query(&format!(
         "INSERT INTO {target} OVERRIDING SYSTEM VALUE
          SELECT * FROM {source}
          ORDER BY 1  -- stable order for paging
@@ -560,7 +563,7 @@ pub async fn copy_table_data(
     target_schema: &str,
     table_name: &str,
 ) -> Result<(), Box<dyn StdError + Send + Sync>> {
-    let (total,): (i64,) = sqlx::query_as(&format!(
+    let (total,): (i64,) = sql::query_as(&format!(
         "SELECT COUNT(*) FROM {}",
         qtable(source_schema, table_name)
     ))
@@ -571,7 +574,7 @@ pub async fn copy_table_data(
     // loop (re-issuing the ALTER per batch re-took the ACCESS EXCLUSIVE
     // lock every time). Runs in autocommit, so it stays in effect across
     // the per-batch transactions below.
-    sqlx::query(&format!(
+    sql::query(&format!(
         "ALTER TABLE {} DISABLE TRIGGER ALL",
         qtable(target_schema, table_name)
     ))
@@ -608,7 +611,7 @@ pub async fn copy_table_data(
 
     // Re-enable triggers — also on the error path, so a failed copy does not
     // leave the target table with triggers disabled.
-    sqlx::query(&format!(
+    sql::query(&format!(
         "ALTER TABLE {} ENABLE TRIGGER ALL",
         qtable(target_schema, table_name)
     ))
@@ -627,14 +630,14 @@ pub async fn copy_table_data_tx(
     target_schema: &str,
     table_name: &str,
 ) -> Result<(), Box<dyn StdError + Send + Sync>> {
-    let (total,): (i64,) = sqlx::query_as(&format!(
+    let (total,): (i64,) = sql::query_as(&format!(
         "SELECT COUNT(*) FROM {}",
         qtable(source_schema, table_name)
     ))
     .fetch_one(&mut *conn)
     .await?;
 
-    sqlx::query(&format!(
+    sql::query(&format!(
         "ALTER TABLE {} DISABLE TRIGGER ALL",
         qtable(target_schema, table_name)
     ))
@@ -655,7 +658,7 @@ pub async fn copy_table_data_tx(
         offset += BATCH_SIZE as i64;
     }
 
-    sqlx::query(&format!(
+    sql::query(&format!(
         "ALTER TABLE {} ENABLE TRIGGER ALL",
         qtable(target_schema, table_name)
     ))
@@ -681,7 +684,7 @@ pub async fn fix_table_sequences(
 ) -> Result<(), Box<dyn StdError + Send + Sync>> {
     // Serial-style columns: LIKE ... INCLUDING ALL copies the default
     // verbatim, so point it at a target-local sequence instead.
-    let serial_cols: Vec<(String, String, String)> = sqlx::query_as(
+    let serial_cols: Vec<(String, String, String)> = sql::query_as(
         "SELECT table_name, column_name, substring(column_default from 'nextval\\(''([^'']+)''') \
          FROM information_schema.columns \
          WHERE table_schema = $1 AND table_name = $2 AND column_default LIKE 'nextval%'",
@@ -692,7 +695,7 @@ pub async fn fix_table_sequences(
     .await?;
     // Identity columns get a fresh target-local sequence from INCLUDING
     // IDENTITY; advance it past the copied ids as well.
-    let identity_cols: Vec<(String, String)> = sqlx::query_as(
+    let identity_cols: Vec<(String, String)> = sql::query_as(
         "SELECT table_name, column_name FROM information_schema.columns \
          WHERE table_schema = $1 AND table_name = $2 AND is_identity = 'YES'",
     )
@@ -806,7 +809,7 @@ pub async fn recreate_schema_foreign_keys(
         } else {
             fk_def.clone()
         };
-        sqlx::query(&format!(
+        sql::query(&format!(
             "ALTER TABLE {} ADD {}",
             qtable(target_schema, table_name),
             fk_def
@@ -875,7 +878,7 @@ async fn overwrite_schema_batched_tx(
     // Record the target's FKs that touch the copy set on either side: TRUNCATE
     // is blocked by referencing tables we must not touch (permissions, logs),
     // and the copy-set tables' own FKs are recreated from the source.
-    let fk_rows: Vec<(String, String, String, bool, String)> = sqlx::query_as(
+    let fk_rows: Vec<(String, String, String, bool, String)> = sql::query_as(
         "SELECT c.conname, cl.relname, pg_get_constraintdef(c.oid), (cl.relname = ANY($2)), rl.relname \
          FROM pg_constraint c \
          JOIN pg_class cl ON cl.oid = c.conrelid \
@@ -1054,7 +1057,7 @@ pub async fn recreate_foreign_keys(
         };
 
         // Execute the FK creation
-        sqlx::query(&format!(
+        sql::query(&format!(
             "ALTER TABLE {} ADD {}",
             qtable(target_schema, table_name),
             fk_def

@@ -1,3 +1,4 @@
+use crate::utils::sql;
 use axum::{Json, Router, extract::State, http::StatusCode, routing::get};
 use serde_json::{Value, json};
 
@@ -19,7 +20,7 @@ async fn health_check(State(state): State<AppState>) -> (StatusCode, Json<Value>
     let mut checks: Vec<(&str, bool, Option<String>)> = Vec::new();
 
     // DB: SELECT 1
-    let db_ok = sqlx::query("SELECT 1")
+    let db_ok = sql::query("SELECT 1")
         .fetch_optional(state.database_pool.as_ref())
         .await
         .is_ok();

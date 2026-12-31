@@ -1,3 +1,4 @@
+use crate::utils::sql;
 use uuid::Uuid;
 
 use crate::{
@@ -51,7 +52,7 @@ async fn public_role_scopes(
 }
 
 async fn plugin_scopes(state: &AppState, install_id: i64) -> Result<Vec<String>, AlcedoError> {
-    let raw: Option<String> = sqlx::query_scalar(
+    let raw: Option<String> = sql::query_scalar(
         "SELECT granted_scopes::text
          FROM alcedocore.alcedocore_plugins_installs
          WHERE id = $1::int4",
@@ -137,6 +138,7 @@ pub async fn require_scope(
 
 #[cfg(test)]
 mod tests {
+    use super::sql;
     use super::{ScopeSource, check_entity_scope, scope_matches};
     use crate::services::context::{AppContext, RequestSource};
 
@@ -158,7 +160,7 @@ mod tests {
         let pool = state.database_pool.as_ref();
         let ctx = AppContext::system(RequestSource::API);
 
-        let app_version_id: i32 = sqlx::query_scalar(
+        let app_version_id: i32 = sql::query_scalar(
             "SELECT id FROM alcedocore.alcedocore_apps_versions ORDER BY id LIMIT 1",
         )
         .fetch_one(pool)
@@ -167,12 +169,12 @@ mod tests {
 
         // Clear any row a previously interrupted run left behind, otherwise the
         // unique slug constraint fails before the test even starts.
-        sqlx::query("DELETE FROM alcedocore.alcedocore_plugins WHERE slug = 'scopes-fixture'")
+        sql::query("DELETE FROM alcedocore.alcedocore_plugins WHERE slug = 'scopes-fixture'")
             .execute(pool)
             .await
             .unwrap();
 
-        let plugin_id: i32 = sqlx::query_scalar(
+        let plugin_id: i32 = sql::query_scalar(
             "INSERT INTO alcedocore.alcedocore_plugins (slug, plugin_type, registry_id) \
              VALUES ('scopes-fixture', 'dynamic', 0) RETURNING id",
         )
@@ -180,7 +182,7 @@ mod tests {
         .await
         .unwrap();
 
-        let install_id: i32 = sqlx::query_scalar(
+        let install_id: i32 = sql::query_scalar(
             "INSERT INTO alcedocore.alcedocore_plugins_installs \
              (plugin_id, app_version_id, plugin_version, enabled, granted_scopes) \
              VALUES ($1, $2, '1.0.0', true, '[\"kv.get\"]') RETURNING id",
@@ -214,7 +216,7 @@ mod tests {
             "a missing install must fail closed"
         );
 
-        sqlx::query("DELETE FROM alcedocore.alcedocore_plugins WHERE id = $1")
+        sql::query("DELETE FROM alcedocore.alcedocore_plugins WHERE id = $1")
             .bind(plugin_id)
             .execute(pool)
             .await

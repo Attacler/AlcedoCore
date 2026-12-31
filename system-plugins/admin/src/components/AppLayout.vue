@@ -10,6 +10,7 @@ import { useAlcedoClient } from "@/composables/useAlcedoClient";
 import { useRouter } from "vue-router";
 import ToastContainer from "@/components/ToastContainer.vue";
 import SplashScreen from "@/components/SplashScreen.vue";
+import EnableDevelopmentMode from "@/pages/Settings/development/enableDevelopmentMode.vue";
 import { Message, Toast } from "primevue";
 import { useDevServerStore } from "@/stores/devServerStore";
 import { useAppContextStore } from "@/stores/appContext";
@@ -639,16 +640,27 @@ onUnmounted(() => {
                 v-if="authStore.user"
                 class="border-t border-slate-700 px-3 py-2"
             >
-                <routerLink :to="appPath('/settings/developer')">
+                <div
+                    @click="devStore.drawerOpen = true"
+                    class="cursor-pointer"
+                    title="Open development mode drawer"
+                >
                     <Message
                         v-if="devStore.enabled"
-                        :severity="devStore.connected ? 'success' : 'error'"
+                        :severity="devStore.lastError || !devStore.connected ? 'error' : 'success'"
                         class="mb-2"
                     >
-                        Devmode:
-                        {{ devStore.connected ? "Connected" : "Disconnected" }}
+                        <span class="flex items-center gap-1.5">
+                            <span
+                                v-if="devStore.lastError"
+                                class="material-symbols-outlined text-sm"
+                                >error</span
+                            >
+                            Devmode:
+                            {{ devStore.lastError ? "Build error" : devStore.connected ? "Connected" : "Disconnected" }}
+                        </span>
                     </Message>
-                </routerLink>
+                </div>
                 <div
                     class="flex items-center gap-2"
                     :class="{ 'justify-center': collapsed && !isMobile }"
@@ -781,4 +793,7 @@ onUnmounted(() => {
     <Toast />
     <ToastContainer />
     <ConfirmDialog />
+    <!-- Dev mode drawer, mounted app-wide so the sidebar menu item can open it
+         from any page without navigating to the settings page -->
+    <EnableDevelopmentMode />
 </template>

@@ -2,6 +2,7 @@
 //! (unless dry_run / fail-on-conflict) write per app → copy plugin rows →
 //! audit row → refresh the schema cache.
 
+use crate::utils::sql;
 use std::collections::{HashMap, HashSet};
 
 use serde_json::{Value, json};
@@ -82,7 +83,7 @@ impl VersionsService<'_> {
         err: &AlcedoError,
     ) -> Result<(), AlcedoError> {
         let pool = &*self.app_state.database_pool;
-        let version_name: String = sqlx::query_as(
+        let version_name: String = sql::query_as(
             "SELECT version_name FROM alcedocore.alcedocore_versions WHERE id = $1",
         )
         .bind(version_id)
@@ -128,7 +129,7 @@ impl VersionsService<'_> {
     ) -> Result<DeployResponse, AlcedoError> {
         let pool = &*self.app_state.database_pool;
 
-        let version: Option<(String,)> = sqlx::query_as(
+        let version: Option<(String,)> = sql::query_as(
             "SELECT version_name FROM alcedocore.alcedocore_versions WHERE id = $1",
         )
         .bind(version_id)
@@ -500,7 +501,7 @@ async fn order_apps_by_cross_app_deps<'a>(
         if !schema_exists(pool, &ver_schema).await? {
             continue;
         }
-        let rows: Vec<(String,)> = sqlx::query_as(
+        let rows: Vec<(String,)> = sql::query_as(
             "SELECT pg_get_constraintdef(c.oid) FROM pg_constraint c \
              JOIN pg_class cl ON cl.oid = c.conrelid \
              JOIN pg_namespace n ON n.oid = cl.relnamespace \

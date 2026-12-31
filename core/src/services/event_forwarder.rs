@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 
 use crate::services::context::AppContext;
+use crate::services::event_queue::{QueuedEvent, QueuedEventSubscriber, enqueue, storage};
 use crate::services::plugins::{
     InstallRecord, PluginRequestIdentity, PluginsService, plugin_dir, register_plugin_request,
 };
@@ -45,8 +46,7 @@ static SUBSCRIBERS: OnceLock<dashmap::DashMap<i32, (Instant, Arc<Vec<Subscriber>
     OnceLock::new();
 static CONCURRENCY: OnceLock<Arc<Semaphore>> = OnceLock::new();
 static LOCAL_GEN: OnceLock<std::sync::Mutex<String>> = OnceLock::new();
-static APP_VERSION_LIST: OnceLock<std::sync::Mutex<Option<(Vec<i32>, Instant)>>> =
-    OnceLock::new();
+static APP_VERSION_LIST: OnceLock<std::sync::Mutex<Option<(Vec<i32>, Instant)>>> = OnceLock::new();
 
 fn local_gen() -> &'static std::sync::Mutex<String> {
     LOCAL_GEN.get_or_init(|| std::sync::Mutex::new(String::new()))
@@ -79,7 +79,10 @@ async fn refresh_if_stale(state: &AppState) {
         subscriber_cache().clear();
         app_version_id_cache().clear();
         manifest_events_cache().clear();
-        *APP_VERSION_LIST.get_or_init(|| std::sync::Mutex::new(None)).lock().unwrap() = None;
+        *APP_VERSION_LIST
+            .get_or_init(|| std::sync::Mutex::new(None))
+            .lock()
+            .unwrap() = None;
         *local_gen().lock().unwrap() = token;
     }
 }
@@ -126,7 +129,10 @@ pub async fn invalidate_all(state: &AppState) {
     subscriber_cache().clear();
     app_version_id_cache().clear();
     manifest_events_cache().clear();
-    *APP_VERSION_LIST.get_or_init(|| std::sync::Mutex::new(None)).lock().unwrap() = None;
+    *APP_VERSION_LIST
+        .get_or_init(|| std::sync::Mutex::new(None))
+        .lock()
+        .unwrap() = None;
     bump_generation(state).await;
 }
 
@@ -256,7 +262,12 @@ async fn all_app_version_ids(state: &AppState) -> Vec<i32> {
 /// context, only that app version's installs receive it; with the system
 /// context (global entities like users), it broadcasts to all app versions,
 /// matching v1's global subscription matching.
-pub async fn deliver_event(state: &AppState, context: &AppContext, event_type: &str, payload: Value) {
+pub async fn deliver_event(
+    state: &AppState,
+    context: &AppContext,
+    event_type: &str,
+    payload: Value,
+) {
     refresh_if_stale(state).await;
 
     if context.app_name == "alcedocore" {
@@ -273,6 +284,15 @@ pub async fn deliver_event(state: &AppState, context: &AppContext, event_type: &
             context.version
         );
         return;
+    };
+
+    let payload = match payload {
+        Value::Object(mut obj) => {
+            obj.insert("app".to_string(), json!(context.app_name));
+            obj.insert("version".to_string(), json!(context.version));
+            Value::Object(obj)
+        }
+        other => other,
     };
     deliver_event_to_app_version(state, app_version_id, event_type, payload).await;
 }
@@ -313,27 +333,26 @@ pub async fn deliver_event_to_app_version(
             version_id: subscriber.install.version_id,
             install_id: Some(subscriber.install.id as i64),
         };
-        // Bound the number of queued deliveries: when the semaphore is full,
-        // drop with a loud warning (v1 did the same) instead of growing an
-        // unbounded backlog of spawned tasks on huge bulk writes.
-        let permit = match concurrency(state).clone().try_acquire_owned() {
-            Ok(permit) => permit,
-            Err(_) => {
-                tracing::warn!(
-                    "[EVENTS] delivery queue full; dropping {event_type} for {} (install {})",
-                    subscriber.slug,
-                    subscriber.install.id
-                );
-                continue;
-            }
+        // Enqueue durably (Postgres queue); consumers drain it. Never dropped.
+        let sub = QueuedEventSubscriber {
+            slug: subscriber.slug.clone(),
+            install_id: subscriber.install.id as i64,
+            deployment_id: deployment_id.clone(),
+            identity: identity.clone(),
         };
-        let state = state.clone();
-        let slug = subscriber.slug.clone();
-        let deployment_id = deployment_id.clone();
-        let install = subscriber.install.clone();
-        tokio::spawn(async move {
-            deliver_one(state, slug, install, deployment_id, identity, body, permit).await;
-        });
+        if let Err(e) = enqueue(
+            &state.database_pool,
+            event_type,
+            &payload,
+            std::slice::from_ref(&sub),
+        )
+        .await
+        {
+            tracing::error!(
+                "[EVENTS] failed to enqueue {event_type} for {}: {e}",
+                subscriber.slug
+            );
+        }
     }
 }
 
@@ -392,6 +411,8 @@ async fn deliver_one(
         .uri(&url)
         .header("content-type", "application/json")
         .header("x-request-id", &request_id)
+        .header("x-app", identity.app.as_deref().unwrap_or(""))
+        .header("x-version", identity.version.as_deref().unwrap_or(""))
         .body(axum::body::Body::from(bytes))
     {
         Ok(request) => request,
@@ -494,5 +515,77 @@ mod tests {
             }],
         )
         .await;
+    }
+}
+
+/// Apalis worker that drains the durable event queue. Locking, retries with
+/// backoff, and abandoned-task recovery are all handled by apalis-postgres, so
+/// multiple core replicas share the work and events are never dropped.
+pub async fn run_queue_consumer(state: crate::AppState) {
+    use apalis::prelude::*;
+
+    let worker_name = format!("core-{}", uuid::Uuid::new_v4());
+    tracing::info!("[EVENTS] apalis queue consumer {worker_name} starting");
+
+    let storage = storage(&state.database_pool).with_pubsub();
+
+    async fn deliver_job(
+        ev: QueuedEvent,
+        state: apalis::prelude::Data<crate::AppState>,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        deliver_one_simple(state.0.clone(), ev)
+            .await
+            .map_err(|e| e.into())
+    }
+
+    let worker = WorkerBuilder::new(worker_name)
+        .backend(storage)
+        .data(state)
+        .concurrency(50)
+        .build(deliver_job);
+    if let Err(e) = worker.run().await {
+        tracing::error!("[EVENTS] apalis worker exited: {e}");
+    }
+}
+
+/// Deliver one queued event to its plugin over HTTP (no semaphore — apalis
+/// bounds in-flight work via the worker concurrency limit).
+async fn deliver_one_simple(state: crate::AppState, ev: QueuedEvent) -> Result<(), String> {
+    let address = state
+        .platform
+        .get_address(&ev.deployment_id)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("no address for {}", ev.slug))?;
+    let request_id = uuid::Uuid::new_v4().to_string();
+    crate::services::plugins::register_plugin_request(
+        &state,
+        &request_id,
+        &ev.identity,
+        REQUEST_ID_TTL_SECONDS,
+    )
+    .await;
+    let body = serde_json::json!({ "type": ev.event_type, "data": ev.payload });
+    let url = format!("http://{}/__events__", address);
+    let client = build_client();
+    let req = axum::http::Request::builder()
+        .method("POST")
+        .uri(&url)
+        .header("content-type", "application/json")
+        .header("x-request-id", &request_id)
+        .header("x-app", ev.identity.app.as_deref().unwrap_or(""))
+        .header("x-version", ev.identity.version.as_deref().unwrap_or(""))
+        .body(axum::body::Body::from(
+            serde_json::to_vec(&body).map_err(|e| e.to_string())?,
+        ))
+        .map_err(|e| e.to_string())?;
+    let resp = tokio::time::timeout(DELIVERY_TIMEOUT, client.request(req))
+        .await
+        .map_err(|_| "timeout".to_string())?
+        .map_err(|e| e.to_string())?;
+    if resp.status().is_success() {
+        Ok(())
+    } else {
+        Err(format!("plugin returned {}", resp.status()))
     }
 }

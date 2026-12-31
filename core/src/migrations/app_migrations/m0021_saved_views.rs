@@ -1,3 +1,4 @@
+use crate::utils::sql;
 use sea_query::Expr;
 use sqlx::{PgConnection, Postgres};
 use sqlx_migrator::error::Error;
@@ -61,7 +62,7 @@ impl Operation<Postgres> for M0021Operation {
                 r#"CREATE INDEX IF NOT EXISTS idx_alcedocore_saved_views_default ON {schema}."alcedocore_saved_views" (collection_name, is_default) WHERE is_default = true;"#
             ),
         ] {
-            sqlx::query(&sql).execute(&mut *connection).await?;
+            sql::query(&sql).execute(&mut *connection).await?;
         }
 
         Ok(())
@@ -69,7 +70,7 @@ impl Operation<Postgres> for M0021Operation {
 
     async fn down(&self, connection: &mut PgConnection) -> Result<(), Error> {
         let schema = quote(&self.app_context.schema_name());
-        sqlx::query(&format!(
+        sql::query(&format!(
             r#"DROP TABLE IF EXISTS {schema}."alcedocore_saved_views" CASCADE;"#
         ))
         .execute(&mut *connection)

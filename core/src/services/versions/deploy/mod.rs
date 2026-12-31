@@ -34,6 +34,7 @@
 //! - [`applied`] — the `version_deployed`/`version_reverted` markers
 
 #[allow(unused_imports)]
+use crate::utils::sql;
 use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
@@ -111,7 +112,7 @@ impl DeployAdvisoryLock {
     /// (blocks until any other replica's deploy released it).
     pub(crate) async fn acquire(pool: &PgPool) -> Result<Self, AlcedoError> {
         let mut conn = pool.acquire().await?;
-        sqlx::query(&format!(
+        sql::query(&format!(
             "SELECT pg_advisory_lock(hashtext('{}'))",
             DEPLOY_ADVISORY_LOCK_KEY
         ))
@@ -127,7 +128,7 @@ impl DeployAdvisoryLock {
 
     async fn unlock(&mut self) {
         if let Some(conn) = self.conn.as_mut() {
-            let _ = sqlx::query(&format!(
+            let _ = sql::query(&format!(
                 "SELECT pg_advisory_unlock(hashtext('{}'))",
                 DEPLOY_ADVISORY_LOCK_KEY
             ))
@@ -142,7 +143,7 @@ impl Drop for DeployAdvisoryLock {
     fn drop(&mut self) {
         if let Some(mut conn) = self.conn.take() {
             tokio::spawn(async move {
-                let _ = sqlx::query(&format!(
+                let _ = sql::query(&format!(
                     "SELECT pg_advisory_unlock(hashtext('{}'))",
                     DEPLOY_ADVISORY_LOCK_KEY
                 ))
@@ -282,7 +283,7 @@ pub(crate) async fn table_columns<'e, E>(ex: E, schema: &str, table: &str) -> Re
 where
     E: Executor<'e, Database = Postgres>,
 {
-    let rows: Vec<(String,)> = sqlx::query_as(
+    let rows: Vec<(String,)> = sql::query_as(
         "SELECT column_name FROM information_schema.columns \
          WHERE table_schema = $1 AND table_name = $2 ORDER BY ordinal_position",
     )
@@ -303,7 +304,7 @@ pub(crate) async fn column_data_types<'e, E>(
 where
     E: Executor<'e, Database = Postgres>,
 {
-    let rows: Vec<(String, String)> = sqlx::query_as(
+    let rows: Vec<(String, String)> = sql::query_as(
         "SELECT column_name, data_type FROM information_schema.columns \
          WHERE table_schema = $1 AND table_name = $2",
     )
@@ -320,7 +321,7 @@ pub(crate) async fn pk_columns<'e, E>(ex: E, schema: &str, table: &str) -> Resul
 where
     E: Executor<'e, Database = Postgres>,
 {
-    let rows: Vec<(String,)> = sqlx::query_as(
+    let rows: Vec<(String,)> = sql::query_as(
         "SELECT a.attname \
          FROM pg_index i \
          JOIN pg_class c ON c.oid = i.indrelid \
@@ -337,7 +338,7 @@ where
 }
 
 pub(crate) async fn schema_exists(pool: &PgPool, schema: &str) -> Result<bool, AlcedoError> {
-    let (exists,): (bool,) = sqlx::query_as(
+    let (exists,): (bool,) = sql::query_as(
         "SELECT EXISTS (SELECT 1 FROM information_schema.schemata WHERE schema_name = $1)",
     )
     .bind(schema)
@@ -350,7 +351,7 @@ pub(crate) async fn table_exists<'e, E>(ex: E, schema: &str, table: &str) -> Res
 where
     E: Executor<'e, Database = Postgres>,
 {
-    let (exists,): (bool,) = sqlx::query_as("SELECT to_regclass($1) IS NOT NULL")
+    let (exists,): (bool,) = sql::query_as("SELECT to_regclass($1) IS NOT NULL")
         .bind(format!("{}.{}", qident(schema), qident(table)))
         .fetch_one(ex)
         .await?;
@@ -360,7 +361,7 @@ where
 /// All relation names of a schema in ONE query (same semantics as calling
 /// [`table_exists`] per name, but without the N+1).
 pub(crate) async fn schema_relations(pool: &PgPool, schema: &str) -> Result<std::collections::HashSet<String>, AlcedoError> {
-    let rows: Vec<(String,)> = sqlx::query_as(
+    let rows: Vec<(String,)> = sql::query_as(
         "SELECT c.relname FROM pg_class c \
          JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = $1",
     )
