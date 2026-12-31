@@ -16,6 +16,14 @@
 //! `alcedocore_plugins` catalog table — the DB is the source of truth after
 //! registration.
 //!
+//! A DB record alone does not prove a plugin is running, though: installs
+//! created under the mock platform (or against another daemon) have no live
+//! deployment behind them. So for dynamic plugins the bootstrap also asks
+//! the platform whether the install has live instances, and redeploys when
+//! it does not — a restart converges to "every enabled system plugin is up".
+//! Static plugins have no container by design, and a user-disabled install
+//! must stay down; both keep the plain skip.
+//!
 //! Plugins are enabled on first deploy, but a user's disable decision is
 //! respected: the enabled check is deliberately absent from the
 //! already-deployed check, and a redeploy (version bump) carries over the
@@ -33,6 +41,7 @@ use crate::{
     AppState,
     services::{
         errors::AlcedoError,
+        plugin_platform::has_live_instances,
         plugins::{
             DeployInput, PluginsService, SYSTEM_REGISTRY_ID, invalidate_install_cache, plugin_dir,
             plugin_subdir,
@@ -146,27 +155,43 @@ async fn deploy_from_manifest(state: &AppState, url: &str) -> Result<(), AlcedoE
             }
         }
 
+        let plugin_type = cfg.plugin_type.as_deref().unwrap_or("dynamic");
+
         // Check if already deployed at the same version.
-        if check_already_deployed(state, &cfg.slug, &cfg.version).await {
-            tracing::info!(
-                "[SYSTEM-PLUGINS] Plugin '{}' v{} already deployed, skipping",
+        if let Some(existing) = check_already_deployed(state, &cfg.slug, &cfg.version).await {
+            // Static plugins have no container by design and a disabled
+            // install must stay down — both skip. Dynamic, enabled installs
+            // are verified against the platform: when nothing is running
+            // (e.g. the row was written by a mock-platform deploy), redeploy
+            // so the container actually exists after a restart.
+            let running = plugin_type == "static"
+                || !existing.enabled
+                || has_live_instances(&state.platform, existing.install_id).await;
+            if running {
+                tracing::info!(
+                    "[SYSTEM-PLUGINS] Plugin '{}' v{} already deployed, skipping",
+                    cfg.slug,
+                    cfg.version
+                );
+                skipped += 1;
+                // Still ensure the route mapping exists (idempotent): a fresh DB or
+                // a deleted mapping must not leave the plugin unreachable.
+                if let Some(url) = &cfg.accessable_url {
+                    create_route_mapping_for_slug(state, &cfg.slug, url).await;
+                }
+                continue;
+            }
+            tracing::warn!(
+                "[SYSTEM-PLUGINS] Plugin '{}' v{} is registered but has no running deployment — redeploying",
                 cfg.slug,
                 cfg.version
             );
-            skipped += 1;
-            // Still ensure the route mapping exists (idempotent): a fresh DB or
-            // a deleted mapping must not leave the plugin unreachable.
-            if let Some(url) = &cfg.accessable_url {
-                create_route_mapping_for_slug(state, &cfg.slug, url).await;
-            }
-            continue;
         }
 
         let enabled = existing_global_install_enabled(state, &cfg.slug)
             .await
             .unwrap_or(true);
 
-        let plugin_type = cfg.plugin_type.as_deref().unwrap_or("dynamic");
         let result = match plugin_type {
             "static" => register_static_plugin(state, cfg, enabled).await,
             _ => deploy_dynamic_plugin(state, cfg, enabled)
@@ -608,13 +633,26 @@ fn normalize_path_prefix(url: &str) -> Option<String> {
     Some(normalized)
 }
 
+/// A global install already deployed at the manifest version, with the
+/// fields the bootstrap needs to decide between skipping and redeploying.
+struct ExistingDeploy {
+    install_id: i64,
+    enabled: bool,
+}
+
 /// Check if a system plugin is already deployed globally at the given version
 /// with an active version record. The install's `enabled` flag is deliberately
-/// not part of the check — a user-disabled plugin must stay disabled.
-async fn check_already_deployed(state: &AppState, slug: &str, version: &str) -> bool {
+/// not part of the match — a user-disabled plugin must stay disabled; callers
+/// use the returned flag to decide whether a redeploy is wanted.
+async fn check_already_deployed(
+    state: &AppState,
+    slug: &str,
+    version: &str,
+) -> Option<ExistingDeploy> {
+    use sqlx::Row;
     let pool = &*state.database_pool;
     let row = sql::query(
-        "SELECT 1 \
+        "SELECT i.id, i.enabled \
          FROM alcedocore.alcedocore_plugins p \
          JOIN alcedocore.alcedocore_plugins_installs i ON i.plugin_id = p.id \
          JOIN alcedocore.alcedocore_plugin_versions v ON v.install_id = i.id \
@@ -627,9 +665,13 @@ async fn check_already_deployed(state: &AppState, slug: &str, version: &str) -> 
     .bind(slug)
     .bind(version)
     .fetch_optional(pool)
-    .await;
+    .await
+    .ok()??;
 
-    matches!(row, Ok(Some(_)))
+    Some(ExistingDeploy {
+        install_id: row.try_get::<i32, _>("id").ok()? as i64,
+        enabled: row.try_get::<bool, _>("enabled").unwrap_or(false),
+    })
 }
 
 /// The `enabled` flag of the existing global install for a slug, if any.

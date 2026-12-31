@@ -19,7 +19,7 @@ use crate::{
             service::ItemsService,
         },
         plugin_migrations::{PluginMigrationEngine, plugin_role_name, plugin_schema_name},
-        plugin_platform::ResourceLimits,
+        plugin_platform::{ResourceLimits, has_live_instances},
         registry_client,
         roles::in_filter,
     },
@@ -2459,6 +2459,158 @@ fn normalize_slug_input(input: &mut DeployInput) -> Result<String, AlcedoError> 
     }
     input.slug = slug.clone();
     Ok(slug)
+}
+
+/// Startup sweep: converge the platform with the DB. Every enabled dynamic
+/// install should have a live deployment — a row alone proves nothing, since
+/// installs created under the mock platform (or against another daemon) have
+/// no container behind them. For each install without live instances:
+/// - no service on the platform at all → redeploy from the DB record
+///   (custom deploy env is not persisted, so only the standard injected
+///   environment is restored — logged as a warning);
+/// - service present with desired replicas but no live tasks → restart it
+///   (the existing spec, including env, is preserved);
+/// - service deliberately scaled to 0 via the stop endpoint → left alone.
+/// Static plugins have no container by design and disabled installs must
+/// stay down; both are excluded by the query. Best-effort: failures are
+/// logged and never block startup.
+pub async fn ensure_running_installs(state: &AppState) {
+    use sqlx::Row;
+
+    let rows = match sql::query(
+        "SELECT i.id, i.plugin_version, i.app_version_id, i.granted_scopes, i.settings, \
+         p.slug, p.image, p.registry_id, p.requested_scopes, p.system_plugin \
+         FROM alcedocore.alcedocore_plugins_installs i \
+         JOIN alcedocore.alcedocore_plugins p ON p.id = i.plugin_id \
+         WHERE i.enabled = TRUE \
+           AND COALESCE(p.plugin_type, 'dynamic') <> 'static' \
+         ORDER BY i.id",
+    )
+    .fetch_all(&*state.database_pool)
+    .await
+    {
+        Ok(rows) => rows,
+        Err(e) => {
+            tracing::warn!("[PLUGINS] Startup running-check could not list installs: {}", e);
+            return;
+        }
+    };
+
+    let mut restarted = 0usize;
+    let mut redeployed = 0usize;
+    let mut failed = 0usize;
+
+    for row in rows {
+        let Ok(install_id) = row.try_get::<i32, _>("id").map(i64::from) else {
+            continue;
+        };
+        let slug: String = row.try_get("slug").unwrap_or_default();
+
+        let info = match state.platform.runtime_info(install_id).await {
+            Ok(info) => info,
+            Err(e) => {
+                failed += 1;
+                tracing::warn!(
+                    "[PLUGINS] Startup running-check could not inspect install {} ('{}'): {}",
+                    install_id,
+                    slug,
+                    e
+                );
+                continue;
+            }
+        };
+
+        if info.get("status").and_then(Value::as_str) == Some("not_deployed") {
+            // No service on the platform at all — redeploy from the DB record.
+            let app_version_id: Option<i32> = row
+                .try_get::<Option<i32>, _>("app_version_id")
+                .ok()
+                .flatten();
+            tracing::warn!(
+                "[PLUGINS] Install {} ('{}') is enabled but has no deployment — redeploying from DB \
+                 (custom env, if any, is not persisted and will not be restored)",
+                install_id,
+                slug
+            );
+            let input = DeployInput {
+                slug: slug.clone(),
+                plugin_version: row.try_get("plugin_version").unwrap_or_default(),
+                registry_id: row.try_get::<i32, _>("registry_id").ok(),
+                image: row.try_get::<Option<String>, _>("image").ok().flatten(),
+                app_version_id,
+                scope: Some(if app_version_id.is_some() { "app" } else { "global" }.to_string()),
+                plugin_type: Some("dynamic".to_string()),
+                description: None,
+                endpoints: None,
+                requested_scopes: row.try_get("requested_scopes").ok(),
+                granted_scopes: row.try_get("granted_scopes").ok(),
+                settings: row.try_get("settings").ok(),
+                enabled: Some(true),
+                env: None,
+                system_plugin: row.try_get("system_plugin").ok(),
+            };
+            match PluginsService::new(state).deploy(input).await {
+                Ok(_) => {
+                    redeployed += 1;
+                    tracing::info!(
+                        "[PLUGINS] Redeployed install {} ('{}') from DB",
+                        install_id,
+                        slug
+                    );
+                }
+                Err(e) => {
+                    failed += 1;
+                    tracing::error!(
+                        "[PLUGINS] FAILED to redeploy install {} ('{}'): {}",
+                        install_id,
+                        slug,
+                        e
+                    );
+                }
+            }
+            continue;
+        }
+
+        // A service scaled to 0 was deliberately stopped via the stop
+        // endpoint — leave it down.
+        if info.get("replicas").and_then(Value::as_i64) == Some(0) {
+            continue;
+        }
+
+        if has_live_instances(&state.platform, install_id).await {
+            continue;
+        }
+
+        tracing::warn!(
+            "[PLUGINS] Install {} ('{}') is enabled but has no running tasks — restarting",
+            install_id,
+            slug
+        );
+        match state.platform.restart(install_id).await {
+            Ok(()) => {
+                restarted += 1;
+                tracing::info!("[PLUGINS] Restarted install {} ('{}')", install_id, slug);
+            }
+            Err(e) => {
+                failed += 1;
+                tracing::error!(
+                    "[PLUGINS] FAILED to restart install {} ('{}'): {}",
+                    install_id,
+                    slug,
+                    e
+                );
+            }
+        }
+    }
+
+    if restarted + redeployed + failed > 0 {
+        tracing::info!(
+            "[PLUGINS] Startup running-check done: {} restarted, {} redeployed, {} failed",
+            restarted,
+            redeployed,
+            failed
+        );
+    }
 }
 
 #[cfg(test)]

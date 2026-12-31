@@ -91,6 +91,27 @@ pub trait PluginPlatform: Send + Sync {
     }
 }
 
+/// Whether the platform reports at least one live instance for an install.
+/// The Docker platform returns an empty list when the Swarm service is
+/// missing or all of its tasks are terminal; the mock platform always
+/// reports one running instance, so this check changes nothing there.
+pub async fn has_live_instances(platform: &Arc<dyn PluginPlatform>, install_id: i64) -> bool {
+    match platform.instances(install_id).await {
+        Ok(v) => v
+            .get("instances")
+            .and_then(Value::as_array)
+            .is_some_and(|instances| !instances.is_empty()),
+        Err(e) => {
+            tracing::warn!(
+                "[PLATFORM] Could not list instances for install {}: {} — treating as not running",
+                install_id,
+                e
+            );
+            false
+        }
+    }
+}
+
 pub async fn build_platform(
     pool: Arc<Pool<Postgres>>,
     config: &Config,
